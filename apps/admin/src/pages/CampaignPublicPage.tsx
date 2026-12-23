@@ -13,13 +13,13 @@ import { Label } from "@/components/ui/label";
 import { DonationSplitPreview } from "@/components/DonationSplitPreview";
 import { Heart, Users, Share2, Copy, Check, ExternalLink, Loader2, Twitter, Facebook, MessageCircle } from "lucide-react";
 import { toast } from "sonner";
-import { resolveImageUrl } from "@/lib/api";
+import { resolveImageUrl, getApiBaseUrl } from "@/lib/api";
+import { getPublicCampaignShareUrl, resolvePublicAssetUrl } from "@/lib/campaign-share-url";
 
-const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_CLOUDFLARE_TURNSTILE_SITE_KEY || "";
 
-/** Default share image when a campaign has no hero or org artwork (matches `index.html` OG). */
-const DEFAULT_SHARE_OG = "https://giveblackapp.com/admin/giveblack-og.png";
+/** Fallback only when the campaign has no main image. */
+const DEFAULT_SHARE_OG = "https://giveblackapp.com/app/assets/og-image.png";
 
 interface Campaign {
   id: string;
@@ -76,7 +76,7 @@ export default function CampaignPublicPage() {
   useEffect(() => {
     const load = async () => {
       try {
-        const res = await fetch(`${API_URL}/api/campaigns/${slug}`);
+        const res = await fetch(`${getApiBaseUrl()}/api/campaigns/${slug}`);
         if (res.ok) {
           const data = await res.json();
           setCampaign(data);
@@ -121,7 +121,7 @@ export default function CampaignPublicPage() {
       let cancelled = false;
       void (async () => {
         try {
-          const res = await fetch(`${API_URL}/api/payments/finalize-checkout-donation`, {
+          const res = await fetch(`${getApiBaseUrl()}/api/payments/finalize-checkout-donation`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ sessionId }),
@@ -166,7 +166,7 @@ export default function CampaignPublicPage() {
     }
     setSignupLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/auth/signup/donor`, {
+      const res = await fetch(`${getApiBaseUrl()}/api/auth/signup/donor`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -221,7 +221,7 @@ export default function CampaignPublicPage() {
       if (accessToken && !isAnonymous && donorFlow === "account") {
         sessionHeaders.Authorization = `Bearer ${accessToken}`;
       }
-      const sessionRes = await fetch(`${API_URL}/api/payments/donation-session`, {
+      const sessionRes = await fetch(`${getApiBaseUrl()}/api/payments/donation-session`, {
         method: "POST",
         headers: sessionHeaders,
         body: JSON.stringify({
@@ -239,7 +239,7 @@ export default function CampaignPublicPage() {
         toast.error(sessionData.error || "Security verification failed");
         return;
       }
-      const res = await fetch(`${API_URL}/api/payments/public-donate-checkout`, {
+      const res = await fetch(`${getApiBaseUrl()}/api/payments/public-donate-checkout`, {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -266,12 +266,9 @@ export default function CampaignPublicPage() {
     }
   };
 
-  // Public share URL should NOT include `/admin` (which is the SPA shell and not crawler-friendly).
+  // Public share URL must use giveblackapp.com (not admin.giveblackapp.com).
   // Canonical public share landing is served by the API at `/c/:id`.
-  const shareUrl =
-    typeof window !== "undefined" && slug
-      ? `${window.location.origin.replace(/\/$/, "")}/c/${encodeURIComponent(slug)}`
-      : "";
+  const shareUrl = slug ? getPublicCampaignShareUrl(slug) : "";
 
   const handleCopy = () => {
     navigator.clipboard.writeText(shareUrl);
@@ -310,8 +307,8 @@ export default function CampaignPublicPage() {
     : `Support ${campaign.title} on Give Black. $${Number(campaign.raised).toLocaleString()} raised so far.`;
 
   const shareOgImage =
-    resolveImageUrl(campaign.main_image_url) ||
-    resolveImageUrl(campaign.org_image_url) ||
+    resolvePublicAssetUrl(campaign.main_image_url) ||
+    resolvePublicAssetUrl(campaign.org_image_url) ||
     DEFAULT_SHARE_OG;
 
   return (

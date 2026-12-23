@@ -23,6 +23,8 @@ import { useSafeInsets } from "@/lib/safe-area";
 import { useThemeColors } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { getApiUrl } from "@/lib/query-client";
+import { resolveImageUrl } from "@/lib/resolve-image-url";
+import { getCampaignShareUrl } from "@/lib/campaign-share-url";
 import { Ionicons } from "@expo/vector-icons";
 import RatingModal from "@/components/RatingModal";
 
@@ -95,12 +97,6 @@ export default function CampaignsTab() {
   const [addingFundraiser, setAddingFundraiser] = useState(false);
 
   const base = getApiUrl().replace(/\/$/, "");
-  const publicHost = process.env.EXPO_PUBLIC_DOMAIN || "giveblackapp.com";
-
-  const campaignShareUrl = (campaignId: string, sellerCode?: string) => {
-    const base = `https://${publicHost}/link/c/${encodeURIComponent(campaignId)}`;
-    return sellerCode ? `${base}?seller=${encodeURIComponent(sellerCode)}` : base;
-  };
 
   async function openFundraisers(camp: Campaign) {
     setFundraiserCamp(camp);
@@ -162,9 +158,9 @@ export default function CampaignsTab() {
   async function shareCampaignLink(e: any, camp: Campaign) {
     try {
       e?.stopPropagation?.();
-      const url = campaignShareUrl(camp.id);
+      const url = getCampaignShareUrl(camp.id);
       await Share.share({
-        message: `Support ${camp.title} on GiveBlack! ${url}`,
+        message: Platform.OS === "ios" ? `Support ${camp.title} on GiveBlack!` : `Support ${camp.title} on GiveBlack! ${url}`,
         url,
         title: camp.title,
       });
@@ -176,7 +172,7 @@ export default function CampaignsTab() {
   async function copyCampaignLink(e: any, camp: Campaign) {
     try {
       e?.stopPropagation?.();
-      const url = campaignShareUrl(camp.id);
+      const url = getCampaignShareUrl(camp.id);
       await Clipboard.setStringAsync(url);
       Alert.alert("Copied", "Campaign link copied to clipboard.");
     } catch {
@@ -268,12 +264,6 @@ export default function CampaignsTab() {
         setGalleryImages(data.images || []);
       }
     } catch (_e) {}
-  }
-
-  function resolveImageUrl(url: string | undefined): string | undefined {
-    if (!url) return undefined;
-    if (url.startsWith("http://") || url.startsWith("https://")) return url;
-    return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
   }
 
   async function pickImage() {
@@ -624,6 +614,14 @@ export default function CampaignsTab() {
           </Pressable>
         ))}
         </ScrollView>
+      </View>
+
+      <View style={[styles.shareHelpBanner, { backgroundColor: c.cardBg, borderColor: c.border }]}>
+        <Ionicons name="information-circle-outline" size={18} color={c.green} style={styles.shareHelpIcon} />
+        <Text style={[styles.shareHelpText, { color: c.textMuted }]}>
+          Share your campaign link anywhere. Donors can give in their browser, no app or account required.
+          Personal fundraisers: copy each participant&apos;s link from Fundraisers.
+        </Text>
       </View>
 
       <ScrollView
@@ -1112,6 +1110,23 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   usageText: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 13 },
+  shareHelpBanner: {
+    marginHorizontal: SCREEN_H_PAD,
+    marginBottom: 10,
+    paddingVertical: 10,
+    paddingHorizontal: CARD_INNER_PAD,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+  shareHelpIcon: { marginTop: 1, marginRight: 8 },
+  shareHelpText: {
+    flex: 1,
+    fontFamily: "SpaceGrotesk_400Regular",
+    fontSize: 13,
+    lineHeight: 18,
+  },
   filterRowScroll: {
     alignSelf: "stretch",
   },

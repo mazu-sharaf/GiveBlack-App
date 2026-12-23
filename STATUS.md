@@ -10,7 +10,7 @@
    - Successfully built admin panel to `apps/admin/dist/`
 
 2. **Authentication** ✅
-   - Created admin user: `admin@giveblackapp.com` / `Admin@123`
+   - Created admin user: `admin@giveblackapp.com` / `<removed: sign in with Google or an email code>`
    - JWT tokens working (12h expiration)
    - Role-based access control active
    - Session management functional
@@ -105,7 +105,7 @@
 ### Admin Panel
 1. **Login**: https://giveblackapp.com/admin/
 2. **Email**: `admin@giveblackapp.com`
-3. **Password**: `Admin@123`
+3. **Password**: `<removed: sign in with Google or an email code>`
 
 **What you can do:**
 - View dashboard with stats
@@ -211,7 +211,7 @@ pm2 logs giveblack-api-v2 --lines 50
 # Login test
 curl -X POST https://giveblackapp.com/app/api/admin/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@giveblackapp.com","password":"Admin@123"}'
+  -d '{"email":"admin@giveblackapp.com","password":"<removed: sign in with Google or an email code>"}'
 # Result: ✅ Token returned
 
 # Query test

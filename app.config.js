@@ -2,7 +2,7 @@
  * Dynamic Expo config — keeps `app.json` as the base config (expo doctor).
  * EAS Build: set EXPO_PUBLIC_* in eas.json env or EAS Secrets so prebuild receives them.
  */
-function resolveGoogleIosUrlScheme(): string | undefined {
+function resolveGoogleIosUrlScheme() {
   const fromEnv = (process.env.EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME || "").trim();
   if (fromEnv) return fromEnv;
 
@@ -21,7 +21,9 @@ module.exports = ({ config }) => {
     (p) =>
       p !== "@react-native-google-signin/google-signin" &&
       p !== "react-native-fbsdk-next" &&
-      p !== "expo-apple-authentication"
+      p !== "expo-apple-authentication" &&
+      p !== "@lottiefiles/dotlottie-react-native/plugin" &&
+      (typeof p !== "string" || !p.includes("dotlottie"))
   );
 
   const googleScheme = resolveGoogleIosUrlScheme();
@@ -29,11 +31,20 @@ module.exports = ({ config }) => {
     ? ["@react-native-google-signin/google-signin", { iosUrlScheme: googleScheme }]
     : "@react-native-google-signin/google-signin";
 
+  const ios = { ...(expo.ios ?? {}) };
+  delete ios.deploymentTarget;
+
   return {
     ...config,
     expo: {
       ...expo,
-      plugins: [...basePlugins, googlePlugin, "expo-apple-authentication"],
+      ios,
+      plugins: [
+        ...basePlugins,
+        googlePlugin,
+        "./plugins/withGoogleIosModularHeaders.js",
+        "expo-apple-authentication",
+      ],
     },
   };
 };

@@ -10,7 +10,7 @@ import {
   ScrollView,
 } from "react-native";
 import { Image } from "expo-image";
-import { useSafeInsets } from "@/lib/safe-area";
+import { useTabBarScrollPadding } from "@/lib/tab-bar-inset";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Colors from "@/constants/colors";
@@ -18,19 +18,18 @@ import { useThemeColors } from "@/context/ThemeContext";
 import { useApp } from "@/context/AppContext";
 
 import { getCampaignImage, campaignImages } from "@/constants/images";
+import { AnimatedEntrance } from "@/components/motion/AnimatedEntrance";
 
 type SortOption = "default" | "name_az" | "name_za" | "raised_high" | "raised_low";
 
 export default function FavouriteScreen() {
-  const insets = useSafeInsets();
+  const tabBarScrollPadding = useTabBarScrollPadding();
   const c = useThemeColors();
   const { campaigns, categories, favorites, toggleFavorite } = useApp();
   const [search, setSearch] = useState("");
   const [showFilter, setShowFilter] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("default");
-
-  const bottomPad = insets.bottom;
 
   const activeFilterCount = (selectedCategory ? 1 : 0) + (sortBy !== "default" ? 1 : 0);
 
@@ -131,13 +130,14 @@ export default function FavouriteScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={[
             styles.listContent,
-            { paddingBottom: bottomPad + 100 },
+            { paddingBottom: tabBarScrollPadding },
           ]}
           showsVerticalScrollIndicator={false}
-          renderItem={({ item }) => {
+          renderItem={({ item, index }) => {
             const originalIndex = campIndexMap.get(item.id) ?? 0;
             const pct = item.goal > 0 ? Math.min((item.raised / item.goal) * 100, 100) : 0;
             return (
+              <AnimatedEntrance index={index}>
               <Pressable
                 style={[styles.resultCard, { backgroundColor: c.cardBg }]}
                 onPress={() =>
@@ -180,6 +180,7 @@ export default function FavouriteScreen() {
                   <Ionicons name="heart" size={20} color={c.green} />
                 </Pressable>
               </Pressable>
+              </AnimatedEntrance>
             );
           }}
         />

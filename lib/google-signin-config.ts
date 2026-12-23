@@ -9,7 +9,7 @@ export const GOOGLE_IOS_CLIENT_ID =
 
 export const GOOGLE_WEB_CLIENT_ID =
   process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ??
-  "686496134866-ffpjjko0fr870aomrnvmqp881if51i2h.apps.googleusercontent.com";
+  "686496134866-if1j61bk9t8qqjvthdte6jg10vceeovg.apps.googleusercontent.com";
 
 const IOS_CLIENT_SUFFIX = ".apps.googleusercontent.com";
 

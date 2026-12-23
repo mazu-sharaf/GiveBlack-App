@@ -129,18 +129,18 @@ function buildTopDonorsFromDonationsSample(donations: EnrichedDonation[]): TopDo
 
 const CHART = {
   gridStroke: "hsl(156, 18%, 26%)",
-  axisTick: "#b8d4c4",
-  labelColor: "#ecf8f0",
+  axisTick: "#a8d4ab",
+  labelColor: "#ecf8ed",
   tooltipBg: "hsl(158, 36%, 11%)",
   tooltipBorder: "hsl(156, 22%, 28%)",
   barMuted: "hsl(156, 14%, 24%)",
-  lineA: "hsl(152, 55%, 48%)",
+  lineA: "hsl(124, 45%, 48%)",
   lineB: "hsl(88, 52%, 56%)",
 };
 
 const PIE_COLORS = [
-  "hsl(152, 55%, 42%)",
-  "hsl(145, 48%, 46%)",
+  "hsl(124, 45%, 42%)",
+  "hsl(124, 45%, 46%)",
   "hsl(138, 42%, 50%)",
   "hsl(165, 45%, 44%)",
   "hsl(100, 40%, 48%)",
@@ -199,11 +199,11 @@ function SparkArea({ data, gradId }: { data: { i: number; v: number }[]; gradId:
       <AreaChart data={data} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="hsl(152, 60%, 50%)" stopOpacity={0.85} />
-            <stop offset="100%" stopColor="hsl(152, 55%, 38%)" stopOpacity={0.05} />
+            <stop offset="0%" stopColor="hsl(124, 60%, 50%)" stopOpacity={0.85} />
+            <stop offset="100%" stopColor="hsl(124, 45%, 38%)" stopOpacity={0.05} />
           </linearGradient>
         </defs>
-        <Area type="monotone" dataKey="v" stroke="hsl(152, 55%, 45%)" strokeWidth={1.5} fill={`url(#${gradId})`} isAnimationActive={false} />
+        <Area type="monotone" dataKey="v" stroke="hsl(124, 45%, 45%)" strokeWidth={1.5} fill={`url(#${gradId})`} isAnimationActive={false} />
       </AreaChart>
     </ResponsiveContainer>
   );
@@ -228,7 +228,7 @@ function SparkBars({ data, gradId }: { data: { n: string; v: number }[]; gradId:
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="hsl(300, 55%, 55%)" />
-            <stop offset="100%" stopColor="hsl(152, 55%, 40%)" />
+            <stop offset="100%" stopColor="hsl(124, 45%, 40%)" />
           </linearGradient>
         </defs>
         <Bar dataKey="v" fill={`url(#${gradId})`} radius={[4, 4, 0, 0]} isAnimationActive={false} />
@@ -369,7 +369,7 @@ export default function Dashboard() {
     try {
       const [donationsRes, topDonorsRes, volunteersCount, categoriesRes, allOrgsRes, requestsRes, commCampRes, orgsCountFull, usersCountRes, payRes] =
         await Promise.all([
-          fetchDonations({ limit: 200 }),
+          fetchDonations({ limit: 200, status: "succeeded" }),
           fetchTopDonorsAdmin(20).catch(() => ({ donors: [] as AdminTopDonorRow[] })),
           dbQuery("volunteers", { select: "id" })
             .then((r) => ({ count: r.data?.length ?? 0 }))
@@ -538,7 +538,7 @@ export default function Dashboard() {
   }, [kpi]);
 
   const radialData = useMemo(
-    () => [{ name: "eng", value: radialEngagement, fill: "hsl(152, 55%, 44%)" }],
+    () => [{ name: "eng", value: radialEngagement, fill: "hsl(124, 45%, 44%)" }],
     [radialEngagement],
   );
 
@@ -693,7 +693,7 @@ export default function Dashboard() {
               <p className="text-xs text-muted-foreground">Volunteers</p>
               <p className="text-xl font-bold text-foreground">{kpi.totalVolunteers}</p>
               <div className="h-20 w-full">
-                <SparkLine data={donorSpark} color="hsl(152, 55%, 50%)" />
+                <SparkLine data={donorSpark} color="hsl(124, 45%, 50%)" />
               </div>
             </CardContent>
           </Card>
@@ -833,7 +833,7 @@ export default function Dashboard() {
                   <defs>
                     <linearGradient id={barGradId} x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="hsl(172, 65%, 52%)" />
-                      <stop offset="100%" stopColor="hsl(152, 55%, 36%)" />
+                      <stop offset="100%" stopColor="hsl(124, 45%, 36%)" />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke={CHART.gridStroke} />
@@ -909,7 +909,7 @@ export default function Dashboard() {
                   <BarChart data={topOrgs} layout="vertical" margin={{ left: 4, right: 8, top: 4, bottom: 4 }}>
                     <defs>
                       <linearGradient id={`${uid}-horiz`} x1="0" y1="0" x2="1" y2="0">
-                        <stop offset="0%" stopColor="hsl(152, 55%, 38%)" />
+                        <stop offset="0%" stopColor="hsl(124, 45%, 38%)" />
                         <stop offset="100%" stopColor="hsl(172, 55%, 48%)" />
                       </linearGradient>
                     </defs>
@@ -1013,7 +1013,7 @@ export default function Dashboard() {
           footnote={<span className="text-primary">Giving community</span>}
         >
           <div className="h-20 w-full">
-            <SparkLine data={donorSpark} color="hsl(152, 55%, 50%)" />
+            <SparkLine data={donorSpark} color="hsl(124, 45%, 50%)" />
           </div>
         </MiniWidget>
         <MiniWidget

@@ -16,6 +16,7 @@ const blockList = [
 
 config.resolver = {
   ...config.resolver,
+  assetExts: [...(config.resolver?.assetExts ?? []), "lottie"],
   blockList: config.resolver?.blockList
     ? [...(Array.isArray(config.resolver.blockList) ? config.resolver.blockList : [config.resolver.blockList]), ...blockList]
     : blockList,

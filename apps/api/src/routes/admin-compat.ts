@@ -1,12 +1,15 @@
+import { randomInt } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { db } from "../lib/db.js";
+import { db, withTx } from "../lib/db.js";
+import { syncOrganizationRaisedFromSucceededDonations } from "../lib/org-payout-hold.js";
 import { broadcastChannel } from "../realtime/hub.js";
 import { env } from "../config/env.js";
 import { getStripe } from "../services/stripe.js";
 import { stripeId } from "../lib/stripe-ids.js";
+import { stripeCheckoutPaymentFields } from "../lib/stripe-payment-methods.js";
 import { maybeNotifyOrgSubscriptionPlanUpgrade } from "../services/user-push.js";
 import { sendEmail, isEmailConfigured, getEmailConfigError } from "../services/email.js";
 import { optimizeUploadImage } from "../services/image-optimize.js";
@@ -173,6 +176,12 @@ async function upsertOrgSubscriptionFromStripe(
 async function getAdminBccEmails(): Promise<Array<{ email: string }>> {
   const list: Array<{ email: string }> = [];
   if (env.ADMIN_EMAIL) list.push({ email: env.ADMIN_EMAIL });
+  if (env.ADMIN_EMAIL_2) {
+    const second = env.ADMIN_EMAIL_2.trim();
+    if (second && !list.some((x) => x.email.toLowerCase() === second.toLowerCase())) {
+      list.push({ email: second });
+    }
+  }
   const rows = await db.query("select email from admin_emails order by created_at asc");
   for (const row of rows.rows as { email: string }[]) {
     const e = row?.email?.trim?.();
@@ -239,7 +248,7 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const token = app.jwt.sign({ role: row.role, email: row.email }, { sub: row.id, expiresIn: "12h" });
-    return { success: true, token, role: row.role, name: row.full_name || name || row.email };
+    return { success: true, token, role: row.role, name: row.full_name || name || row.email, email: row.email };
   });
 
   app.post("/api/admin/login", async (request, reply) => {
@@ -263,7 +272,7 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
     if (row.disabled_at) return reply.code(403).send({ error: warning });
     if (!["admin", "super_admin", "manager", "staff"].includes(row.role)) return reply.code(403).send({ error: warning });
 
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(randomInt(100000, 1000000));
     const bcrypt = await import("bcryptjs");
     const hash = await bcrypt.default.hash(code, 12);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
@@ -331,7 +340,7 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
     );
 
     const token = app.jwt.sign({ role: row.role, email: row.email }, { sub: row.id, expiresIn: "12h" });
-    return { success: true, token, role: row.role, name: row.full_name || row.email };
+    return { success: true, token, role: row.role, name: row.full_name || row.email, email: row.email };
   });
 
   app.post(
@@ -1766,6 +1775,121 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
   );
 
   app.post(
+    "/api/admin/donations/bulk-delete",
+    { preHandler: [app.authenticate, app.requireRole("admin", "super_admin")] },
+    async (request, reply) => {
+      const body = (request.body ?? {}) as { ids?: string[]; force?: boolean };
+      const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(String).filter(Boolean))] : [];
+      if (!ids.length) return reply.code(400).send({ error: "ids required" });
+      if (ids.length > 200) return reply.code(400).send({ error: "Max 200 donations per request" });
+      const force = Boolean(body.force);
+
+      const result = await withTx(async (client) => {
+        const existing = await client.query<{ id: string; status: string; campaign_id: string | null; user_id: string | null }>(
+          `select id, status, campaign_id, user_id from donations where id = any($1::uuid[])`,
+          [ids]
+        );
+        const foundIds = new Set(existing.rows.map((r) => r.id));
+        const notFound = ids.filter((id) => !foundIds.has(id));
+
+        const skipped: Array<{ id: string; reason: string }> = [];
+        const deletableIds: string[] = [];
+        for (const row of existing.rows) {
+          if (!force && row.status !== "pending" && row.status !== "failed") {
+            skipped.push({ id: row.id, reason: `Cannot delete ${row.status} donation without force` });
+          } else {
+            deletableIds.push(row.id);
+          }
+        }
+
+        let deletedRows: Array<{ id: string; campaign_id: string | null; user_id: string | null; status: string }> = [];
+        if (deletableIds.length) {
+          const del = await client.query<{ id: string; campaign_id: string | null; user_id: string | null; status: string }>(
+            `delete from donations where id = any($1::uuid[]) returning id, campaign_id, user_id, status`,
+            [deletableIds]
+          );
+          deletedRows = del.rows;
+        }
+
+        if (deletedRows.some((r) => r.status === "succeeded")) {
+          await syncOrganizationRaisedFromSucceededDonations(client);
+
+          const campaignIds = [...new Set(deletedRows.map((r) => r.campaign_id).filter(Boolean))] as string[];
+          if (campaignIds.length) {
+            await client.query(
+              `update campaigns c
+               set raised = coalesce(agg.raised, 0),
+                   donor_count = coalesce(agg.cnt, 0),
+                   updated_at = now()
+               from (
+                 select d.campaign_id,
+                        sum(d.amount)::numeric as raised,
+                        count(*)::int as cnt
+                 from donations d
+                 where d.status = 'succeeded'
+                   and d.campaign_id = any($1::text[])
+                 group by d.campaign_id
+               ) agg
+               where c.id = agg.campaign_id`,
+              [campaignIds]
+            );
+            await client.query(
+              `update campaigns c
+               set raised = 0, donor_count = 0, updated_at = now()
+               where c.id = any($1::text[])
+                 and not exists (
+                   select 1 from donations d
+                   where d.campaign_id = c.id and d.status = 'succeeded'
+                 )`,
+              [campaignIds]
+            );
+          }
+
+          const userIds = [...new Set(deletedRows.filter((r) => r.user_id).map((r) => r.user_id!))];
+          if (userIds.length) {
+            await client.query(
+              `delete from donor_stats ds
+               where ds.user_id = any($1::uuid[])
+                 and not exists (
+                   select 1 from donations d
+                   where d.user_id = ds.user_id and d.status = 'succeeded'
+                 )`,
+              [userIds]
+            );
+            await client.query(
+              `insert into donor_stats (user_id, total_amount_cents, donation_count, first_donation_at, last_donation_at)
+               select d.user_id,
+                      coalesce(sum(floor(d.amount * 100)), 0)::bigint,
+                      count(*)::int,
+                      min(d.created_at),
+                      max(d.created_at)
+               from donations d
+               where d.user_id = any($1::uuid[])
+                 and d.status = 'succeeded'
+               group by d.user_id
+               on conflict (user_id) do update set
+                 total_amount_cents = excluded.total_amount_cents,
+                 donation_count = excluded.donation_count,
+                 first_donation_at = excluded.first_donation_at,
+                 last_donation_at = excluded.last_donation_at`,
+              [userIds]
+            );
+          }
+        }
+
+        return {
+          deleted: deletedRows.length,
+          deletedIds: deletedRows.map((r) => r.id),
+          skipped,
+          notFound,
+        };
+      });
+
+      return { success: true, ...result };
+    }
+  );
+
+  app.post(
     "/api/admin/charity-requests/approve",
     { preHandler: [app.authenticate, app.requireRole("admin", "super_admin")] },
     async (request, reply) => {
@@ -1778,11 +1902,19 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       const orgId = String(req.charity_name || "org")
         .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-+$/, "")
         + "-" + Date.now().toString(36);
+
+      let categoryId: string | null = null;
+      const catName = String(req.category || "").trim();
+      if (catName) {
+        const catRes = await db.query("select id from categories where lower(name) = lower($1) limit 1", [catName]);
+        categoryId = (catRes.rows[0] as { id?: string } | undefined)?.id ?? null;
+      }
+
       await db.query("BEGIN");
       try {
         await db.query(
-          `insert into organizations (id, name, description, contact_email, bank_name, account_holder_name, account_last4, routing_number)
-           values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          `insert into organizations (id, name, description, contact_email, bank_name, account_holder_name, account_last4, routing_number, image_url, cover_image_url, website, category_id)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
           [
             orgId,
             req.charity_name || "New Organization",
@@ -1792,12 +1924,65 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
             req.account_holder_name || null,
             req.account_last4 || null,
             req.routing_number || null,
+            req.logo_url || null,
+            req.cover_image_url || null,
+            req.website || null,
+            categoryId,
           ]
         );
         await db.query(
           `update charity_requests set status = 'approved', admin_notes = $2, reviewed_at = now() where id = $1`,
           [body.id, body.admin_notes || null]
         );
+
+        const draftTitle = String(req.draft_campaign_title || "").trim();
+        if (draftTitle) {
+          const campId = `camp-${Date.now()}`;
+          const goal = Number(req.draft_campaign_goal) || 0;
+          await db.query(
+            `insert into campaigns (id, title, description, story, about, goal, raised, status, organization_id, location, main_image_url, created_at)
+             values ($1, $2, $3, $4, $5, $6, 0, 'pending_review', $7, $8, $9, now())`,
+            [
+              campId,
+              draftTitle.slice(0, 200),
+              String(req.draft_campaign_description || "").trim() || null,
+              String(req.draft_campaign_story || "").trim() || null,
+              String(req.draft_campaign_about || "").trim() || null,
+              goal,
+              orgId,
+              String(req.draft_campaign_location || "").trim() || null,
+              String(req.draft_campaign_image_url || "").trim() || null,
+            ]
+          );
+          let galleryUrls: string[] = [];
+          const rawGallery = req.draft_campaign_gallery_urls;
+          if (Array.isArray(rawGallery)) {
+            galleryUrls = rawGallery.map((u) => String(u).trim()).filter(Boolean).slice(0, 5);
+          } else if (typeof rawGallery === "string") {
+            try {
+              const parsed = JSON.parse(rawGallery) as unknown;
+              if (Array.isArray(parsed)) galleryUrls = parsed.map((u) => String(u).trim()).filter(Boolean).slice(0, 5);
+            } catch {
+              /* ignore */
+            }
+          }
+          if (galleryUrls.length) {
+            const values: unknown[] = [];
+            const chunks: string[] = [];
+            let order = 0;
+            for (const imageUrl of galleryUrls) {
+              const imgId = `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+              values.push(imgId, campId, orgId, imageUrl, null, order++);
+              const o = (values.length / 6 - 1) * 6;
+              chunks.push(`($${o + 1}, $${o + 2}, $${o + 3}, $${o + 4}, $${o + 5}, $${o + 6})`);
+            }
+            await db.query(
+              `insert into campaign_images (id, campaign_id, org_id, image_url, caption, sort_order) values ${chunks.join(", ")}`,
+              values
+            );
+          }
+        }
+
         await db.query("COMMIT");
 
         const contactEmail = req.contact_email as string | null;
@@ -1805,28 +1990,14 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
         if (contactEmail) {
           try {
             const { sendEmail } = await import("../services/email.js");
-            const { emailLayout, ctaButton } = await import("../services/email-template.js");
-            const appUrl = env.APP_URL || "https://giveblackapp.com";
-            const content = `
-              <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Application Approved</h2>
-              <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Congratulations! <strong>${charityName}</strong> has been approved on GiveBlack.</p>
-              <div style="background:#1a1a1a;border-radius:12px;padding:20px;margin-bottom:24px;">
-                <p style="color:#cccccc;margin:0 0 12px 0;">You can now:</p>
-                <ul style="color:#cccccc;padding-left:20px;margin:0;">
-                  <li style="margin-bottom:8px;">Log in with your charity account</li>
-                  <li style="margin-bottom:8px;">Create campaigns to raise funds</li>
-                  <li style="margin-bottom:8px;">Manage your organization profile</li>
-                  <li>Start receiving donations</li>
-                </ul>
-              </div>
-              <div style="text-align:center;margin-bottom:24px;">${ctaButton(appUrl, "Log In Now")}</div>
-            `;
+            const { buildCharityApprovedEmail } = await import("../lib/org-invitation-email.js");
+            const { subject, html } = buildCharityApprovedEmail({ charityName });
             const bccList = await getAdminBccEmails();
             await sendEmail({
               to: contactEmail,
-              subject: "Your GiveBlack Application Has Been Approved",
+              subject,
               bcc: bccList.length ? bccList : undefined,
-              html: emailLayout(content),
+              html,
               tags: ["giveblack", "charity-approved"],
             });
           } catch (emailErr) {
@@ -1872,16 +2043,16 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       if (contactEmail) {
         try {
           const { sendEmail } = await import("../services/email.js");
-          const { emailLayout } = await import("../services/email-template.js");
-          const supportEmail = env.SUPPORT_EMAIL || "info@giveblackapp.com";
+          const { emailLayout, escapeEmailHtml } = await import("../services/email-template.js");
+          const supportEmail = env.SUPPORT_EMAIL || "support@giveblackapp.com";
           const content = `
             <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Application Update</h2>
-            <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">We have reviewed the application for <strong>${charityName}</strong>.</p>
+            <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">We have reviewed the application for <strong>${escapeEmailHtml(charityName)}</strong>.</p>
             <div style="background:#1a1a1a;border-radius:12px;padding:20px;margin-bottom:24px;">
               <p style="color:#cccccc;margin:0 0 12px 0;">Unfortunately, we are unable to approve your application at this time.</p>
-              ${body.rejection_reason ? `<p style="color:#999999;margin:12px 0 0 0;"><strong>Reason:</strong> ${body.rejection_reason}</p>` : ""}
+              ${body.rejection_reason ? `<p style="color:#999999;margin:12px 0 0 0;"><strong>Reason:</strong> ${escapeEmailHtml(body.rejection_reason)}</p>` : ""}
             </div>
-            <p style="color:#999999;font-size:14px;">If you believe this was an error or have additional information, please contact us at <a href="mailto:${supportEmail}" style="color:#059669;text-decoration:none;">${supportEmail}</a>.</p>
+            <p style="color:#999999;font-size:14px;">If you believe this was an error or have additional information, please contact us at <a href="mailto:${supportEmail}" style="color:#1cbf72;text-decoration:none;">${supportEmail}</a>.</p>
           `;
           const bccList = await getAdminBccEmails();
           await sendEmail({
@@ -1947,6 +2118,70 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
   );
 
   app.post(
+    "/api/admin/org-invitations/send",
+    { preHandler: [app.authenticate, app.requireRole("admin", "super_admin")] },
+    async (request, reply) => {
+      const body = (request.body ?? {}) as {
+        email?: string;
+        contactName?: string;
+        organizationName?: string;
+        personalMessage?: string;
+      };
+      const email = body.email?.trim().toLowerCase();
+      if (!email) return reply.code(400).send({ error: "email is required" });
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(email)) return reply.code(400).send({ error: "Invalid email address" });
+
+      const emailMissing = getEmailConfigError();
+      if (emailMissing) return reply.code(503).send({ error: emailMissing });
+
+      try {
+        const { buildOrgInvitationEmail, ORG_PORTAL_SIGNUP_URL } = await import("../lib/org-invitation-email.js");
+        const { subject, html } = buildOrgInvitationEmail({
+          contactEmail: email,
+          contactName: body.contactName,
+          organizationName: body.organizationName,
+          personalMessage: body.personalMessage,
+        });
+        const bccList = await getAdminBccEmails();
+        await sendEmail({
+          to: email,
+          subject,
+          html,
+          bcc: bccList.length ? bccList : undefined,
+          tags: ["giveblack", "org-invitation"],
+        });
+        const user = request.user as { sub?: string; email?: string };
+        request.log.info(
+          { to: email, org: body.organizationName, sentBy: user.email || user.sub },
+          "Org invitation email sent"
+        );
+        return {
+          success: true,
+          message: `Invitation sent to ${email}`,
+          signupUrl: ORG_PORTAL_SIGNUP_URL,
+        };
+      } catch (err) {
+        request.log.error({ err, email }, "Send org invitation failed");
+        const message = err instanceof Error ? err.message : "Failed to send invitation";
+        return reply.code(503).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    "/api/admin/org-invitations/info",
+    { preHandler: [app.authenticate, app.requireRole("admin", "super_admin")] },
+    async () => {
+      const { ORG_PORTAL_SIGNUP_URL, ORG_PORTAL_LOGIN_URL } = await import("../lib/org-invitation-email.js");
+      return {
+        signupUrl: ORG_PORTAL_SIGNUP_URL,
+        loginUrl: ORG_PORTAL_LOGIN_URL,
+      };
+    }
+  );
+
+  app.post(
     "/api/admin/admin-emails/send-test",
     { preHandler: [app.authenticate, app.requireRole("admin", "super_admin")] },
     async (request, reply) => {
@@ -1968,7 +2203,7 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
         `;
         await sendEmail({
           to: email,
-          subject: "GiveBlack – Test email",
+          subject: "GiveBlack: Test email",
           html: emailLayout(content),
           tags: ["giveblack", "test-admin"],
         });
@@ -1987,6 +2222,10 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
     async (_request, reply) => {
       const toSend: string[] = [];
       if (env.ADMIN_EMAIL) toSend.push(env.ADMIN_EMAIL);
+      if (env.ADMIN_EMAIL_2) {
+        const second = env.ADMIN_EMAIL_2.trim();
+        if (second && !toSend.some((e) => e.toLowerCase() === second.toLowerCase())) toSend.push(second);
+      }
       const rows = await db.query("select email from admin_emails order by created_at asc");
       for (const row of rows.rows as { email: string }[]) {
         const e = row?.email?.trim?.();
@@ -2010,7 +2249,7 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
         try {
           await sendEmail({
             to: email,
-            subject: "GiveBlack – Test email",
+            subject: "GiveBlack: Test email",
             html: emailLayout(content),
             tags: ["giveblack", "test-admin"],
           });
@@ -2121,6 +2360,7 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
 
         const session = await stripe.checkout.sessions.create({
           mode: "payment",
+          ...(await stripeCheckoutPaymentFields()),
           line_items: [{ price_data: { currency: dCurrency, unit_amount: Math.round(dAmount * 100), product_data: { name: desc } }, quantity: 1 }],
           payment_intent_data: { metadata: { orgId: dOrgId, campaignId: dCampaignId, donorUserId: user.sub, type: "donation" } },
           success_url: `${baseUrl}/api/payments/checkout-success?session_id={CHECKOUT_SESSION_ID}`,

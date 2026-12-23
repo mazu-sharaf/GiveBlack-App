@@ -463,6 +463,18 @@ alter table donations add column if not exists participant_id uuid null;
 create index if not exists donations_fund_code_org_id_idx on donations (fund_code_org_id);
 create index if not exists donations_participant_id_idx on donations (participant_id);
 
+-- Charity request: branding, draft first campaign (applied on admin approval)
+alter table charity_requests add column if not exists logo_url text null;
+alter table charity_requests add column if not exists cover_image_url text null;
+alter table charity_requests add column if not exists draft_campaign_title text null;
+alter table charity_requests add column if not exists draft_campaign_description text null;
+alter table charity_requests add column if not exists draft_campaign_story text null;
+alter table charity_requests add column if not exists draft_campaign_about text null;
+alter table charity_requests add column if not exists draft_campaign_goal numeric(12,2) null;
+alter table charity_requests add column if not exists draft_campaign_location text null;
+alter table charity_requests add column if not exists draft_campaign_image_url text null;
+alter table charity_requests add column if not exists draft_campaign_gallery_urls jsonb null;
+
 update donations
 set payout_transfer_status = 'released'
 where status = 'succeeded' and payout_transfer_status = 'legacy';
@@ -483,3 +495,17 @@ create table if not exists notification_delivery_log (
   dedupe_key text primary key,
   created_at timestamptz not null default now()
 );
+
+-- Leaderboard-only demo gifts (never counted in org/campaign totals or real donation metrics)
+create table if not exists demo_rank_donations (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users(id) on delete cascade,
+  amount numeric(12,2) not null check (amount >= 0),
+  donation_count int not null default 1 check (donation_count >= 0),
+  note text null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists demo_rank_donations_user_id_idx on demo_rank_donations (user_id);
+create index if not exists demo_rank_donations_updated_at_idx on demo_rank_donations (updated_at desc);

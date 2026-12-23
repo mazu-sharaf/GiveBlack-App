@@ -1,3 +1,5 @@
+import { getApiToken } from "@/lib/api";
+
 export type AdminRole = "admin" | "super_admin" | "manager" | "staff";
 
 const AUTH_KEY = "gb_admin_auth";
@@ -6,6 +8,14 @@ const NAME_KEY = "gb_admin_name";
 const EMAIL_KEY = "gb_admin_email";
 
 export const isAuthenticated = (): boolean => localStorage.getItem(AUTH_KEY) === "true";
+
+/** True when the SPA has both the auth flag and a JWT for API calls. */
+export const hasValidSession = (): boolean => isAuthenticated() && !!getApiToken();
+
+/** Drop stale auth when the flag survived but the token was cleared (expired session). */
+export const clearStaleSession = (): void => {
+  if (isAuthenticated() && !getApiToken()) logout();
+};
 export const getCurrentRole = (): AdminRole => (localStorage.getItem(ROLE_KEY) as AdminRole) || "staff";
 export const getCurrentName = (): string => localStorage.getItem(NAME_KEY) || "";
 export const getCurrentEmail = (): string => localStorage.getItem(EMAIL_KEY) || "";

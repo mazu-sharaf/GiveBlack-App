@@ -29,7 +29,7 @@
   
   Credentials:
   • Email:    admin@giveblackapp.com
-  • Password: Admin@123
+  • Password: <removed: sign in with Google or an email code>
   • Role:     super_admin
 
   Features:

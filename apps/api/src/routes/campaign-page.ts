@@ -3,6 +3,7 @@ import { db } from "../lib/db.js";
 import { env } from "../config/env.js";
 import { getStripe } from "../services/stripe.js";
 import { stripeId } from "../lib/stripe-ids.js";
+import { stripeCheckoutPaymentFields } from "../lib/stripe-payment-methods.js";
 import {
   checkPaymentRateLimit,
   logPaymentSecurityEvent,
@@ -18,6 +19,20 @@ import {
   fundSliceMetadata,
   prepareDonationCheckout,
 } from "../lib/donation-checkout.js";
+import { appendPreservedShareQuery, publicCampaignShareUrl } from "../lib/campaign-share-url.js";
+import {
+  FinalizeCheckoutDonationError,
+  finalizeDonationFromCheckoutSession,
+} from "../lib/finalize-checkout-donation.js";
+import { sendGuestDonationReceiptEmail } from "../lib/donation-receipt-email.js";
+import {
+  computeDonationFeeDisplay,
+  feeBreakdownReceiptRowsHtml,
+  type DonationFeeBreakdown,
+} from "../lib/donation-fee-display.js";
+import { notifyDonationFromPaymentIntent } from "../services/user-push.js";
+import { getStoreUrl } from "../lib/mobile-app-version.js";
+import { webDonateWizardPage, webDonateStepNavMarkup, webWizardStepStyles, webGoogleOAuthCallbackPage, type WebCampaignForDonate } from "../lib/web-donate-wizard.js";
 
 const publicDonateSchema = z.object({
   campaignId: z.string().min(1),
@@ -64,11 +79,15 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
     const proto = (request.headers["x-forwarded-proto"] as string) || request.protocol || "https";
     const host = (request.headers["x-forwarded-host"] as string) || request.hostname;
     const baseUrl = `${proto}://${host}`;
-    const publicBase = env.EXPO_PUBLIC_API_URL?.replace(/\/$/, "") || baseUrl;
-    // Strip /app suffix so relative upload URLs resolve under the root domain (e.g. /uploads/...)
-    const uploadsBase = baseUrl.replace(/\/$/, "");
-    const defaultOg = `${uploadsBase}${DEFAULT_CAMPAIGN_OG_PATH}`;
-    const shareUrl = `${baseUrl}/link/c/${encodeURIComponent(campaignId)}`;
+    // Site origin (no /app) so relative /uploads/... and campaign OG images resolve publicly.
+    const siteOrigin = requestSiteOrigin(proto, host);
+    const defaultOg = `${siteOrigin}${DEFAULT_CAMPAIGN_OG_PATH}`;
+    const canonicalHost = host.replace(/\/$/, "");
+    const shareUrl = publicCampaignShareUrl(canonicalHost, campaignId);
+    const webFallback = appendPreservedShareQuery(
+      `${baseUrl}/c/${encodeURIComponent(campaignId)}/web`,
+      request.query as Record<string, unknown>
+    );
 
     try {
       const campRes = await db.query(
@@ -89,8 +108,10 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
 
       const appleUrl = env.APP_STORE_URL || "https://apps.apple.com/us/app/give-black/id1474463975";
       const playUrl = env.PLAY_STORE_URL || "https://play.google.com/store/apps/details?id=com.giveblack";
-      const deepLink = `giveblack://link/c/${encodeURIComponent(campaignId)}`;
-      const webFallback = `${baseUrl}/c/${encodeURIComponent(campaignId)}/web`;
+      const deepLink = appendPreservedShareQuery(
+        `giveblack://link/c/${encodeURIComponent(campaignId)}`,
+        request.query as Record<string, unknown>
+      );
 
       return reply.type("text/html").send(
         deepLinkLandingPage({
@@ -98,7 +119,7 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
           description: desc,
           ogTitle: `Support ${title} on Give Black`,
           ogDescription: desc,
-          ogImage: resolveCampaignOgImage(row.main_image_url, uploadsBase, defaultOg),
+          ogImage: resolveCampaignOgImage(row.main_image_url, siteOrigin, defaultOg),
           canonicalUrl: shareUrl,
           deepLink,
           webFallback,
@@ -110,8 +131,10 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
       app.log.error(e);
       const appleUrl = env.APP_STORE_URL || "https://apps.apple.com/us/app/give-black/id1474463975";
       const playUrl = env.PLAY_STORE_URL || "https://play.google.com/store/apps/details?id=com.giveblack";
-      const deepLink = `giveblack://link/c/${encodeURIComponent(campaignId)}`;
-      const webFallback = `${baseUrl}/c/${encodeURIComponent(campaignId)}/web`;
+      const deepLink = appendPreservedShareQuery(
+        `giveblack://link/c/${encodeURIComponent(campaignId)}`,
+        request.query as Record<string, unknown>
+      );
       return reply.type("text/html").send(
         deepLinkLandingPage({
           title: "Give Black",
@@ -173,15 +196,22 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
   app.get("/c/:campaignId/thank-you", async (request, reply) => {
     const { campaignId } = request.params as { campaignId: string };
     const q = request.query as { session_id?: string };
+    const sessionId = q.session_id ? String(q.session_id) : "";
     const proto = (request.headers["x-forwarded-proto"] as string) || request.protocol || "https";
     const host = (request.headers["x-forwarded-host"] as string) || request.hostname;
     const baseUrl = `${proto}://${host}`;
+    const apiBase = env.EXPO_PUBLIC_API_URL?.replace(/\/$/, "") || baseUrl;
+    const webDonateUrl = `${baseUrl}/c/${encodeURIComponent(campaignId)}/web`;
 
     const campRes = await db.query(
-      `SELECT c.title, o.name as org_name FROM campaigns c JOIN organizations o ON c.organization_id = o.id WHERE c.id = $1`,
+      `SELECT c.title, o.name as org_name, o.id as org_id FROM campaigns c JOIN organizations o ON c.organization_id = o.id WHERE c.id = $1`,
       [campaignId]
     );
-    const camp = campRes.rows[0] as any || { title: "Campaign", org_name: "Organization" };
+    const camp = campRes.rows[0] as { title: string; org_name: string; org_id: string } || {
+      title: "Campaign",
+      org_name: "Organization",
+      org_id: "",
+    };
 
     let amount = 0;
     let currency = "usd";
@@ -190,51 +220,133 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
     let reference = "";
     let donationId = "";
     let donorEmailHint: string | null = null;
+    let pageState: "succeeded" | "processing" | "failed" | "missing" = sessionId ? "processing" : "missing";
+    let paymentStatus = "";
+    let feeBreakdown: DonationFeeBreakdown | null = null;
+    let fundOrgName: string | null = null;
 
-    if (q.session_id) {
+    async function loadDonation(stripeKeys: { sid: string; piId: string | null }) {
+      const donRes = await db.query(
+        `SELECT d.donor_name, d.donor_email, d.is_anonymous, d.id, d.campaign_id, d.status, d.org_id,
+                d.amount, d.platform_fee_amount, d.reinvest_amount, d.endowment_amount, d.net_amount_cents,
+                d.reinvest_opt_in, d.endowment_opt_in, d.fund_code_org_id,
+                fo.name AS fund_org_name
+         FROM donations d
+         LEFT JOIN organizations fo ON fo.id = d.fund_code_org_id
+         WHERE d.campaign_id = $1
+           AND (d.stripe_payment_intent_id = $2 OR ($3::text IS NOT NULL AND d.stripe_payment_intent_id = $3))
+         LIMIT 1`,
+        [campaignId, stripeKeys.sid, stripeKeys.piId]
+      );
+      if (!donRes.rows.length) return null;
+      const d = donRes.rows[0] as {
+        donor_name: string | null;
+        donor_email: string | null;
+        is_anonymous: boolean;
+        id: string;
+        campaign_id: string | null;
+        status: string;
+        org_id: string | null;
+        amount: string | number | null;
+        platform_fee_amount: string | number | null;
+        reinvest_amount: string | number | null;
+        endowment_amount: string | number | null;
+        net_amount_cents: number | null;
+        reinvest_opt_in: boolean | null;
+        endowment_opt_in: boolean | null;
+        fund_org_name: string | null;
+      };
+      donorName = d.is_anonymous ? "Anonymous" : (d.donor_name || "Donor");
+      isAnonymous = d.is_anonymous;
+      reference = String(d.id).substring(0, 8).toUpperCase();
+      donationId = String(d.id || "");
+      donorEmailHint = d.is_anonymous ? null : d.donor_email || null;
+      if (d.amount != null && Number(d.amount) > 0) {
+        amount = Number(d.amount);
+      }
+      feeBreakdown = computeDonationFeeDisplay({
+        amount: amount || Number(d.amount) || 0,
+        platformFeeAmount: d.platform_fee_amount,
+        reinvestAmount: d.reinvest_amount,
+        endowmentAmount: d.endowment_amount,
+        netAmountCents: d.net_amount_cents,
+        reinvestOptIn: d.reinvest_opt_in,
+        endowmentOptIn: d.endowment_opt_in,
+      });
+      fundOrgName = d.fund_org_name || null;
+      return d;
+    }
+
+    if (sessionId) {
       try {
         const stripe = getStripe();
         if (stripe) {
-          const session = await stripe.checkout.sessions.retrieve(q.session_id);
+          const session = await stripe.checkout.sessions.retrieve(sessionId);
+          paymentStatus = String(session.payment_status || "");
           amount = typeof session.amount_total === "number" ? session.amount_total / 100 : 0;
           currency = session.currency || "usd";
 
-          const piId = typeof session.payment_intent === "string" ? session.payment_intent : null;
+          const piId = stripeId(session.payment_intent as string | { id?: string } | null);
           const sid = session.id;
-          const donRes = await db.query(
-            `SELECT donor_name, donor_email, is_anonymous, id, campaign_id
-             FROM donations
-             WHERE campaign_id = $1
-               AND (stripe_payment_intent_id = $2 OR ($3::text IS NOT NULL AND stripe_payment_intent_id = $3))
-             LIMIT 1`,
-            [campaignId, sid, piId]
-          );
-          if (donRes.rows.length) {
-            const d = donRes.rows[0] as {
-              donor_name: string | null;
-              donor_email: string | null;
-              is_anonymous: boolean;
-              id: string;
-              campaign_id: string | null;
-            };
-            donorName = d.is_anonymous ? "Anonymous" : (d.donor_name || "Donor");
-            isAnonymous = d.is_anonymous;
-            reference = String(d.id).substring(0, 8).toUpperCase();
-            donationId = String(d.id || "");
-            donorEmailHint = d.is_anonymous ? null : d.donor_email || null;
+          const before = await loadDonation({ sid, piId });
+          const wasPending = before?.status === "pending";
+          const orgIdForReceipt =
+            before?.org_id || camp.org_id || (session.metadata?.orgId as string | undefined) || "";
+
+          if (session.payment_status === "paid") {
+            try {
+              const fin = await finalizeDonationFromCheckoutSession(stripe, sessionId, request.log);
+              logPaymentSecurityEvent(request.log, "campaign_page_checkout_finalized", {
+                sessionId,
+                campaignId,
+                paymentIntentId: fin.paymentIntentId,
+              });
+              notifyDonationFromPaymentIntent(fin.paymentIntentId).catch((err) => {
+                request.log.error({ err }, "notifyDonationFromPaymentIntent campaign thank-you");
+              });
+              if (wasPending && before?.donor_email && orgIdForReceipt) {
+                await sendGuestDonationReceiptEmail({
+                  to: before.donor_email,
+                  orgId: orgIdForReceipt,
+                  amount,
+                  donationId: before?.id,
+                  logger: request.log,
+                  tags: ["giveblack", "donation-receipt", "campaign_page"],
+                });
+              }
+            } catch (e: unknown) {
+              if (!(e instanceof FinalizeCheckoutDonationError && e.code === "NOT_PAID")) {
+                request.log.warn({ err: e, sessionId }, "campaign thank-you: finalize skipped or failed");
+              }
+            }
+          }
+
+          const after = await loadDonation({ sid, piId });
+          const donationStatus = after?.status || before?.status || "";
+
+          if (session.payment_status === "paid" && donationStatus === "succeeded") {
+            pageState = "succeeded";
+          } else if (session.payment_status === "paid") {
+            pageState = "processing";
+          } else {
+            pageState = "failed";
           }
         }
-      } catch {}
+      } catch (e) {
+        request.log.warn({ err: e, sessionId }, "campaign thank-you: session lookup failed");
+        pageState = "failed";
+      }
     }
 
-    const appleUrl = env.APP_STORE_URL || "https://apps.apple.com/app/giveblack";
-    const playUrl = env.PLAY_STORE_URL || "https://play.google.com/store/apps/details?id=com.giveblack";
+    const appleUrl = getStoreUrl("ios");
+    const playUrl = getStoreUrl("android");
     const loginUrl = env.DONOR_LOGIN_WEB_URL || "https://giveblackapp.com/";
+    const supportEmail = env.SUPPORT_EMAIL || "support@giveblackapp.com";
 
     return reply
       .type("text/html")
       .send(
-        thankYouPage(
+        thankYouPage({
           camp,
           amount,
           currency,
@@ -247,18 +359,28 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
           donorEmailHint,
           appleUrl,
           playUrl,
-          loginUrl
-        )
+          loginUrl,
+          pageState,
+          sessionId,
+          apiBase,
+          webDonateUrl,
+          paymentStatus,
+          supportEmail,
+          feeBreakdown,
+          fundOrgName,
+        })
       );
   });
 
   app.get("/c/:campaignId", async (request, reply) => {
     const { campaignId } = request.params as { campaignId: string };
+    const q = request.query as { cancelled?: string };
+    const showCancelled = q.cancelled === "1" || q.cancelled === "true";
     const proto = (request.headers["x-forwarded-proto"] as string) || request.protocol || "https";
     const host = (request.headers["x-forwarded-host"] as string) || request.hostname;
     const baseUrl = `${proto}://${host}`;
-    const publicBase = env.EXPO_PUBLIC_API_URL?.replace(/\/$/, "") || baseUrl;
-    const defaultOg = `${baseUrl.replace(/\/$/, "")}${DEFAULT_CAMPAIGN_OG_PATH}`;
+    const siteOrigin = requestSiteOrigin(proto, host);
+    const defaultOg = `${siteOrigin}${DEFAULT_CAMPAIGN_OG_PATH}`;
 
     try {
       const campRes = await db.query(
@@ -282,9 +404,13 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
         row.description || `Support ${row.org_name} on Give Black: ${row.title}.`
       ).slice(0, 300);
       const pageTitle = `Support ${row.title} on Give Black`;
-      const ogImage = resolveCampaignOgImage(row.main_image_url, publicBase, defaultOg);
-      const canonicalUrl = `${baseUrl}/c/${encodeURIComponent(campaignId)}`;
-      const webCampaignUrl = `${baseUrl}/c/${encodeURIComponent(campaignId)}/web`;
+      // Prefer campaign main image for link previews (WhatsApp, iMessage, Slack, etc.).
+      const ogImage = resolveCampaignOgImage(row.main_image_url, siteOrigin, defaultOg);
+      const canonicalUrl = publicCampaignShareUrl(host.replace(/\/$/, ""), campaignId);
+      const webCampaignUrl = appendPreservedShareQuery(
+        `${baseUrl}/c/${encodeURIComponent(campaignId)}/web`,
+        request.query as Record<string, unknown>
+      );
       const brandIconUrl = `${baseUrl.replace(/\/$/, "")}/admin/giveblack-icon.png`;
 
       const appleUrl = env.APP_STORE_URL || "https://apps.apple.com/app/giveblack";
@@ -302,6 +428,7 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
         brandIconUrl,
         appleUrl,
         playUrl,
+        showCancelled,
       });
       return reply.type("text/html").send(html);
     } catch (e) {
@@ -312,15 +439,28 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/c/:campaignId/web", async (request, reply) => {
     const { campaignId } = request.params as { campaignId: string };
+    const q = request.query as { seller?: string; cancelled?: string };
+    const showCancelled = q.cancelled === "1" || q.cancelled === "true";
     const proto = (request.headers["x-forwarded-proto"] as string) || request.protocol || "https";
     const host = (request.headers["x-forwarded-host"] as string) || request.hostname;
     const baseUrl = `${proto}://${host}`;
+    const sellerCode = typeof q.seller === "string" ? q.seller.trim() : "";
 
     try {
       const campRes = await db.query(
-        `SELECT c.id, c.title, c.description, c.main_image_url, c.organization_id, o.name AS org_name
+        `SELECT c.id, c.title, c.description, c.story, c.about, c.main_image_url, c.location,
+                c.organization_id, c.goal, c.status,
+                (coalesce(c.raised, 0) + coalesce(cd.raised, 0)) as raised,
+                (coalesce(c.donor_count, 0) + coalesce(cd.donor_count, 0))::int as donor_count,
+                o.name AS org_name, o.image_url AS org_image_url, o.verified AS org_verified,
+                o.description AS org_description, cat.name AS category_name
          FROM campaigns c
          JOIN organizations o ON o.id = c.organization_id
+         LEFT JOIN categories cat ON cat.id = o.category_id
+         LEFT JOIN LATERAL (
+           SELECT coalesce(sum(d.amount), 0)::numeric AS raised, count(*)::int AS donor_count
+           FROM donations d WHERE d.campaign_id = c.id AND d.status = 'succeeded'
+         ) cd ON true
          WHERE c.id = $1
          LIMIT 1`,
         [campaignId]
@@ -332,19 +472,76 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
         id: string;
         title: string;
         description: string | null;
+        story: string | null;
+        about: string | null;
         main_image_url: string | null;
+        location: string | null;
         organization_id: string;
         org_name: string;
+        org_image_url: string | null;
+        org_verified: boolean;
+        org_description: string | null;
+        category_name: string | null;
+        goal: number | string;
+        raised: number | string;
+        donor_count: number | string;
+        status: string;
       };
+
+      const galleryRes = await db.query(
+        `SELECT image_url, caption FROM campaign_images WHERE campaign_id = $1 ORDER BY sort_order ASC`,
+        [campaignId]
+      );
+
+      let fundraiserBanner: string | null = null;
+      if (sellerCode) {
+        const partRes = await db.query(
+          `SELECT display_name FROM campaign_participants
+           WHERE campaign_id = $1 AND lower(code) = lower($2) AND active = true
+           LIMIT 1`,
+          [campaignId, sellerCode]
+        );
+        const partName = (partRes.rows[0] as { display_name?: string } | undefined)?.display_name?.trim();
+        if (partName) {
+          fundraiserBanner = `Supporting ${partName}'s fundraiser`;
+        }
+      }
+
+      const campaign: WebCampaignForDonate = {
+        id: row.id,
+        orgId: row.organization_id,
+        title: row.title,
+        description: row.description || `Support ${row.org_name} on GiveBlack.`,
+        story: row.story,
+        about: row.about,
+        mainImageUrl: row.main_image_url,
+        location: row.location,
+        goal: Number(row.goal ?? 0) || 0,
+        raised: Number(row.raised ?? 0) || 0,
+        donorCount: Number(row.donor_count ?? 0) || 0,
+        orgName: row.org_name,
+        orgImageUrl: row.org_image_url,
+        orgVerified: Boolean(row.org_verified),
+        orgDescription: row.org_description,
+        categoryName: row.category_name,
+        status: row.status || "active",
+        gallery: galleryRes.rows as { image_url: string; caption?: string | null }[],
+      };
+
       return reply.type("text/html").send(
-        webDonatePage({
-          baseUrl,
-          campaignId,
-          orgId: row.organization_id,
-          title: row.title,
-          description: row.description || `Support ${row.org_name} on Give Black.`,
-          orgName: row.org_name,
-        })
+        webDonateWizardPage(
+          {
+            baseUrl,
+            campaign,
+            sellerCode: sellerCode || undefined,
+            fundraiserBanner,
+            showCancelled,
+            supportEmail: env.SUPPORT_EMAIL || "support@giveblackapp.com",
+            appleUrl: getStoreUrl("ios"),
+            playUrl: getStoreUrl("android"),
+          },
+          webDarkThemeStyles()
+        )
       );
     } catch (e) {
       app.log.error(e);
@@ -352,10 +549,17 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
+  app.get("/auth/google/web/callback", async (request, reply) => {
+    const proto = (request.headers["x-forwarded-proto"] as string) || request.protocol || "https";
+    const host = (request.headers["x-forwarded-host"] as string) || request.hostname;
+    const baseUrl = `${proto}://${host}`;
+    return reply.type("text/html").send(webGoogleOAuthCallbackPage(baseUrl));
+  });
+
   app.post("/api/payments/public-donate-checkout", async (request, reply) => {
     const body = publicDonateSchema.parse(request.body);
     const donorUserId = body.isAnonymous ? null : await optionalDonorUserId(app, request);
-    const resolvedEmailForSecurity = body.isAnonymous ? null : normalizePaymentEmail(body.donorEmail);
+    const resolvedEmailForSecurity = normalizePaymentEmail(body.donorEmail);
     const sessionCheck = verifyDonationSessionToken(
       body.donationSessionToken,
       {
@@ -420,7 +624,7 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
     const publicBase = env.EXPO_PUBLIC_API_URL?.replace(/\/$/, "") || baseUrl;
 
     const successUrl = `${publicBase}/c/${encodeURIComponent(body.campaignId)}/thank-you?session_id={CHECKOUT_SESSION_ID}`;
-    const cancelUrl = `${publicBase}/c/${encodeURIComponent(body.campaignId)}?cancelled=1`;
+    const cancelUrl = `${publicBase}/c/${encodeURIComponent(body.campaignId)}/web?cancelled=1`;
 
     if (donorUserId && body.donorEmail) {
       const row = await db.query("select lower(trim(email)) as e from users where id = $1", [donorUserId]);
@@ -430,8 +634,8 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
       }
     }
 
-    let resolvedEmail = body.isAnonymous ? null : body.donorEmail || null;
-    let resolvedName = body.isAnonymous ? null : body.donorName || null;
+    let resolvedEmail = (body.donorEmail || "").trim() || null;
+    let resolvedName = body.isAnonymous ? null : (body.donorName || "").trim() || null;
     if (!body.isAnonymous && donorUserId) {
       const ures = await db.query("select email, full_name from users where id = $1", [donorUserId]);
       const u = ures.rows[0] as { email?: string; full_name?: string } | undefined;
@@ -439,8 +643,8 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
       if (u?.full_name && !resolvedName) resolvedName = u.full_name;
     }
 
-    if (!body.isAnonymous && !resolvedEmail) {
-      return reply.code(400).send({ error: "Email is required unless donating anonymously" });
+    if (!body.isAnonymous && !resolvedEmail && !donorUserId) {
+      return reply.code(400).send({ error: "Email is required." });
     }
 
     const fundCode = body.organizationalCode || body.educationPartnerCode;
@@ -465,6 +669,7 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
 
     const sessionParams: Record<string, unknown> = {
       mode: "payment" as const,
+      ...(await stripeCheckoutPaymentFields()),
       line_items: [
         {
           price_data: {
@@ -509,7 +714,7 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
       },
     };
 
-    if (!body.isAnonymous && resolvedEmail) {
+    if (resolvedEmail) {
       (sessionParams as { customer_email?: string }).customer_email = resolvedEmail;
     }
 
@@ -526,7 +731,7 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
           orgId: body.orgId,
           campaignId: body.campaignId,
           userId: donorUserId,
-          donorEmail: body.isAnonymous ? null : resolvedEmail,
+          donorEmail: resolvedEmail,
           donorName: body.isAnonymous ? "Anonymous" : resolvedName,
           amount: body.amount,
           currency: body.currency,
@@ -535,6 +740,7 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
           prepared,
           reinvestOptIn,
           endowmentOptIn,
+          isAnonymous: body.isAnonymous,
         },
         reinvestPct,
         endowmentPct
@@ -591,16 +797,45 @@ function stripHtmlForMeta(s: string): string {
   return s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/** Public site origin (never .../app) for absolute upload / OG image URLs. */
+function requestSiteOrigin(proto: string, host: string): string {
+  const fromReq = `${proto}://${host}`.replace(/\/$/, "").replace(/\/app$/i, "");
+  if (fromReq && !/^https?:\/\/$/i.test(fromReq)) return fromReq;
+  const fromEnv = (env.APP_URL || env.EXPO_PUBLIC_API_URL || "https://giveblackapp.com")
+    .replace(/\/$/, "")
+    .replace(/\/app$/i, "");
+  return fromEnv || "https://giveblackapp.com";
+}
+
+/**
+ * Absolute OG image URL. Uses campaign `main_image_url` when set (R2 or /uploads/...).
+ * Never prefixes uploads with `/app` (that 404s under EXPO_PUBLIC_API_URL).
+ */
 function resolveCampaignOgImage(
   mainImageUrl: string | null | undefined,
-  publicBase: string,
+  siteOrigin: string,
   fallbackAbsolute: string
 ): string {
   if (!mainImageUrl || !String(mainImageUrl).trim()) return fallbackAbsolute;
-  const u = String(mainImageUrl).trim();
+  let u = String(mainImageUrl).trim();
   if (u.startsWith("http://") || u.startsWith("https://")) return u;
-  const base = publicBase.replace(/\/$/, "");
-  return `${base}${u.startsWith("/") ? u : `/${u}`}`;
+  if (u.startsWith("/app/uploads/")) {
+    u = `/uploads/${u.slice("/app/uploads/".length)}`;
+  } else if (u.startsWith("uploads/")) {
+    u = `/${u}`;
+  } else if (!u.startsWith("/")) {
+    u = `/${u}`;
+  }
+  const origin = siteOrigin.replace(/\/$/, "").replace(/\/app$/i, "");
+  return `${origin}${u}`;
+}
+
+function cancelBannerHtml(webUrl: string): string {
+  const web = escHtml(webUrl);
+  return `<div class="cancel-banner" id="cancelBanner" role="status">
+  Payment cancelled. <a href="${web}">Try again</a>
+  <button type="button" class="cancel-dismiss" onclick="this.parentElement.remove()" aria-label="Dismiss">×</button>
+</div>`;
 }
 
 function campaignShareLandingPage(opts: {
@@ -615,6 +850,7 @@ function campaignShareLandingPage(opts: {
   brandIconUrl: string;
   appleUrl: string;
   playUrl: string;
+  showCancelled?: boolean;
 }): string {
   const t = escHtml(opts.pageTitle);
   const d = escHtml(opts.metaDescription);
@@ -625,10 +861,9 @@ function campaignShareLandingPage(opts: {
   const web = escHtml(opts.webCampaignUrl);
   const cTitle = escHtml(opts.campaignTitle);
   const iconHref = escHtml(opts.brandIconUrl);
-  const appleJs = JSON.stringify(opts.appleUrl);
-  const playJs = JSON.stringify(opts.playUrl);
   const appleHref = escHtml(opts.appleUrl);
   const playHref = escHtml(opts.playUrl);
+  const appStoreId = "1474463975";
   return `<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8"/>
@@ -638,11 +873,13 @@ function campaignShareLandingPage(opts: {
 <link rel="canonical" href="${canon}"/>
 <link rel="icon" type="image/png" href="${iconHref}"/>
 <link rel="apple-touch-icon" href="${iconHref}"/>
+<meta name="apple-itunes-app" content="app-id=${appStoreId}, app-argument=${canon}"/>
 <meta property="og:title" content="${ogT}"/>
 <meta property="og:description" content="${ogD}"/>
 <meta property="og:type" content="website"/>
 <meta property="og:url" content="${canon}"/>
 <meta property="og:image" content="${img}"/>
+<meta property="og:image:secure_url" content="${img}"/>
 <meta property="og:image:alt" content="${ogT}"/>
 <meta property="og:site_name" content="Give Black"/>
 <meta name="twitter:card" content="summary_large_image"/>
@@ -652,29 +889,31 @@ function campaignShareLandingPage(opts: {
 <style>
 *{margin:0;padding:0;box-sizing:border-box;}
 body{font-family:system-ui,-apple-system,sans-serif;background:#fafafa;color:#111;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;}
-.brand{color:#059669;font-weight:800;font-size:18px;margin-bottom:16px;}
+.brand{color:#1cbf72;font-weight:800;font-size:18px;margin-bottom:16px;}
 h1{font-size:22px;font-weight:700;margin-bottom:12px;line-height:1.25;max-width:420px;}
 p{color:#6b7280;font-size:15px;margin-bottom:24px;max-width:400px;line-height:1.45;}
-a.btn{display:inline-block;padding:14px 28px;background:#059669;color:#fff;border-radius:12px;font-weight:700;text-decoration:none;font-size:16px;}
-a.btn:hover{background:#047857;}
+a.btn{display:inline-block;padding:14px 28px;background:#1cbf72;color:#fff;border-radius:12px;font-weight:700;text-decoration:none;font-size:16px;}
+a.btn:hover{background:#1cbf72;}
+.cancel-banner{position:fixed;top:0;left:0;right:0;background:#fef3c7;border-bottom:1px solid #fcd34d;color:#92400e;padding:10px 40px 10px 16px;font-size:14px;z-index:100;text-align:center;}
+.cancel-banner a{color:#b45309;font-weight:700;text-decoration:none;}
+.cancel-dismiss{position:absolute;right:12px;top:50%;transform:translateY(-50%);border:0;background:transparent;font-size:20px;line-height:1;cursor:pointer;color:#92400e;padding:4px 8px;}
 </style>
 <script>
 (function(){
-  var ua=navigator.userAgent;
-  var isIOS=/iPhone|iPad|iPod/i.test(ua)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
-  var isAndroid=/Android/i.test(ua);
-  if(isIOS){window.location.replace(${appleJs});}
-  else if(isAndroid){window.location.replace(${playJs});}
+  var ua=(navigator.userAgent||'').toLowerCase();
+  var bot=/bot|facebookexternalhit|whatsapp|twitterbot|linkedinbot|slackbot|telegrambot|discordbot|googlebot|bingpreview|embedly|pinterest|applebot|iMessage|preview/i.test(ua);
+  if(!bot){ window.location.replace(${JSON.stringify(opts.webCampaignUrl)}); }
 })();
 </script>
 </head><body>
+${opts.showCancelled ? cancelBannerHtml(opts.webCampaignUrl) : ""}
 <div class="brand">Give Black</div>
 <h1>${cTitle}</h1>
 <p>${d}</p>
 <p><a class="btn" href="${web}">View campaign &amp; donate</a></p>
 <p style="margin-top:-8px;font-size:13px;color:#6b7280;">
-  Prefer the app? <a href="${appleHref}" rel="noopener" style="color:#059669;text-decoration:none;">iOS</a> ·
-  <a href="${playHref}" rel="noopener" style="color:#059669;text-decoration:none;">Android</a>
+  Prefer the app? <a href="${appleHref}" rel="noopener" style="color:#1cbf72;text-decoration:none;">iOS</a> ·
+  <a href="${playHref}" rel="noopener" style="color:#1cbf72;text-decoration:none;">Android</a>
 </p>
 </body></html>`;
 }
@@ -701,9 +940,8 @@ function deepLinkLandingPage(opts: {
   const web = escHtml(opts.webFallback);
   const apple = escHtml(opts.appleUrl);
   const play = escHtml(opts.playUrl);
-  const appleJs = JSON.stringify(opts.appleUrl);
-  const playJs = JSON.stringify(opts.playUrl);
   const deepJs = JSON.stringify(opts.deepLink);
+  const webJs = JSON.stringify(opts.webFallback);
 
   return `<!DOCTYPE html>
 <html lang="en"><head>
@@ -731,8 +969,8 @@ function deepLinkLandingPage(opts: {
 .center p{color:#6b7280;margin-bottom:18px;line-height:1.45;max-width:420px;}
 .row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:10px;}
 .btn-link{display:inline-block;padding:12px 18px;border-radius:12px;font-weight:700;text-decoration:none;font-size:15px;}
-.btn-app{background:#059669;color:#fff;}
-.btn-app:hover{background:#047857;}
+.btn-app{background:#1cbf72;color:#fff;}
+.btn-app:hover{background:#1cbf72;}
 .btn-store{background:#111;color:#fff;}
 .btn-store:hover{opacity:0.92;}
 .btn-web{background:#fff;border:1px solid #e5e7eb;color:#111;}
@@ -741,24 +979,15 @@ function deepLinkLandingPage(opts: {
 </style>
 <script>
 (function(){
-  // Try opening the app first.
   var started = Date.now();
-  function goStore(){
-    var ua=navigator.userAgent;
-    var isIOS=/iPhone|iPad|iPod/i.test(ua)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
-    var isAndroid=/Android/i.test(ua);
-    if(isIOS){window.location.replace(${appleJs});}
-    else if(isAndroid){window.location.replace(${playJs});}
+  function goWeb(){
+    window.location.replace(${webJs});
   }
-  // Attempt deep link; if app is installed, OS will open it and page will background.
   window.location.href = ${deepJs};
-  // If we’re still here after ~1.2s, assume app not installed → store.
   setTimeout(function(){
-    // If the page was backgrounded, skip store redirect.
     if(document.hidden) return;
-    // Some browsers keep focus; also avoid immediate redirect loops.
     if(Date.now() - started < 800) return;
-    goStore();
+    goWeb();
   }, 1200);
 })();
 </script>
@@ -770,9 +999,9 @@ function deepLinkLandingPage(opts: {
     <p>${desc}</p>
     <div class="row">
       <a class="btn-link btn-app" href="${deep}">Open in app</a>
-      <a class="btn-link btn-web" href="${web}">Continue on web</a>
+      <a class="btn-link btn-web" href="${web}">Donate on web</a>
     </div>
-    <div class="hint">If the app doesn’t open, we’ll send you to the store.</div>
+    <div class="hint">If the app doesn&apos;t open, you&apos;ll continue to secure web checkout.</div>
     <div class="row" style="margin-top:12px;">
       <a class="btn-link btn-store" href="${apple}">iOS</a>
       <a class="btn-link btn-store" href="${play}">Android</a>
@@ -782,162 +1011,6 @@ function deepLinkLandingPage(opts: {
 </body></html>`;
 }
 
-function webDonatePage(opts: {
-  baseUrl: string;
-  campaignId: string;
-  orgId: string;
-  title: string;
-  description: string;
-  orgName: string;
-}): string {
-  const title = escHtml(opts.title);
-  const desc = escHtml(stripHtmlForMeta(opts.description).slice(0, 400));
-  const orgName = escHtml(opts.orgName);
-  const campaignId = escHtml(opts.campaignId);
-  const orgId = escHtml(opts.orgId);
-  const apiCheckout = `${opts.baseUrl.replace(/\/$/, "")}/api/payments/public-donate-checkout`;
-  const apiDonationSession = `${opts.baseUrl.replace(/\/$/, "")}/api/payments/donation-session`;
-  const turnstileSiteKey = env.CLOUDFLARE_TURNSTILE_SITE_KEY || "";
-
-  return `<!DOCTYPE html>
-<html lang="en"><head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Donate to ${title} | GiveBlack</title>
-${turnstileSiteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ""}
-<style>${baseStyles()}
-.page{max-width:720px;margin:0 auto;padding:24px 16px 48px;}
-.hero{background:#fff;border-radius:16px;box-shadow:0 2px 12px rgba(0,0,0,0.08);padding:18px 18px 16px;margin-bottom:16px;}
-.hero h1{font-size:22px;margin:0 0 6px 0;}
-.hero p{margin:0;color:#6b7280;line-height:1.45;}
-.grid{display:grid;grid-template-columns:1fr;gap:12px;}
-@media (min-width:720px){.grid{grid-template-columns:1fr 1fr;}}
-.field{display:flex;flex-direction:column;gap:6px;}
-.label{font-size:12px;color:#6b7280;}
-.input{width:100%;border:1px solid #e5e7eb;border-radius:12px;padding:12px 12px;font-size:15px;font-family:inherit;}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
-.note{font-size:12px;color:#6b7280;line-height:1.45;}
-.actions{margin-top:14px;}
-.err{color:#dc2626;font-size:13px;margin-top:10px;min-height:18px;}
-</style>
-</head><body>
-<div class="top-bar"><div class="logo">GiveBlack</div></div>
-<div class="page">
-  <div class="hero">
-    <h1>${title}</h1>
-    <p>${desc}</p>
-    <p class="note" style="margin-top:10px;">Beneficiary: <strong>${orgName}</strong></p>
-  </div>
-
-  <form id="donateForm" class="card" style="padding:16px;">
-    <div class="grid">
-      <div class="field">
-        <div class="label">Donation amount (USD)</div>
-        <input class="input" name="amount" type="number" min="1" step="1" value="25" required />
-      </div>
-      <div class="field">
-        <div class="label">Email (required unless anonymous)</div>
-        <input class="input" name="donorEmail" type="email" placeholder="you@example.com" />
-      </div>
-      <div class="field">
-        <div class="label">Name (optional)</div>
-        <input class="input" name="donorName" type="text" placeholder="Your name" />
-      </div>
-      <div class="field">
-        <div class="label">Message (optional)</div>
-        <input class="input" name="message" type="text" placeholder="Leave a note" />
-      </div>
-    </div>
-    <div class="row" style="margin-top:12px;">
-      <label class="note"><input type="checkbox" name="isAnonymous" /> Donate anonymously</label>
-    </div>
-    ${turnstileSiteKey ? `<div class="cf-turnstile" data-sitekey="${escHtml(turnstileSiteKey)}" data-callback="onTurnstileDonation" data-expired-callback="onTurnstileDonationExpired" style="margin-top:12px;"></div>` : '<p class="note" style="margin-top:12px;">Bot verification is enabled in production.</p>'}
-    <div class="actions">
-      <button class="btn-primary" id="submitBtn" type="submit">Continue to secure checkout</button>
-      <div class="err" id="err"></div>
-      <p class="note" style="margin-top:10px;">Payments are processed securely by Stripe.</p>
-    </div>
-    <input type="hidden" name="campaignId" value="${campaignId}" />
-    <input type="hidden" name="orgId" value="${orgId}" />
-  </form>
-</div>
-<script>
-(function(){
-  var form=document.getElementById('donateForm');
-  var btn=document.getElementById('submitBtn');
-  var err=document.getElementById('err');
-  var turnstileToken='';
-  window.onTurnstileDonation=function(token){ turnstileToken = token || ''; };
-  window.onTurnstileDonationExpired=function(){ turnstileToken = ''; };
-  function setError(msg){ err.textContent = msg || ''; }
-  form.addEventListener('submit', async function(e){
-    e.preventDefault();
-    setError('');
-    btn.disabled = true;
-    btn.textContent = 'Starting checkout…';
-    try{
-      var fd=new FormData(form);
-      var payload={
-        campaignId: fd.get('campaignId'),
-        orgId: fd.get('orgId'),
-        amount: Number(fd.get('amount') || 0),
-        currency: 'usd',
-        donorEmail: (fd.get('donorEmail') || '').toString().trim() || undefined,
-        donorName: (fd.get('donorName') || '').toString().trim() || undefined,
-        message: (fd.get('message') || '').toString().trim() || undefined,
-        isAnonymous: !!fd.get('isAnonymous'),
-      };
-      var sessionRes = await fetch(${JSON.stringify(apiDonationSession)}, {
-        method:'POST',
-        headers:{'content-type':'application/json'},
-        body: JSON.stringify({
-          orgId: payload.orgId,
-          campaignId: payload.campaignId,
-          amount: payload.amount,
-          currency: payload.currency,
-          email: payload.isAnonymous ? undefined : payload.donorEmail,
-          source: 'campaign_page',
-          turnstileToken: turnstileToken || undefined
-        }),
-      });
-      var sessionData = await sessionRes.json().catch(function(){ return {}; });
-      if(!sessionRes.ok){
-        setError((sessionData && sessionData.error) ? sessionData.error : 'Security verification failed');
-        btn.disabled = false;
-        btn.textContent = 'Continue to secure checkout';
-        if(window.turnstile){ window.turnstile.reset(); turnstileToken=''; }
-        return;
-      }
-      payload.donationSessionToken = sessionData.token;
-      var res = await fetch(${JSON.stringify(apiCheckout)}, {
-        method:'POST',
-        headers:{'content-type':'application/json'},
-        body: JSON.stringify(payload),
-      });
-      var data = await res.json().catch(function(){ return {}; });
-      if(!res.ok){
-        setError((data && data.error) ? data.error : 'Checkout failed');
-        btn.disabled = false;
-        btn.textContent = 'Continue to secure checkout';
-        return;
-      }
-      if(data && data.url){
-        window.location.href = data.url;
-        return;
-      }
-      setError('Checkout failed: missing redirect URL');
-      btn.disabled = false;
-      btn.textContent = 'Continue to secure checkout';
-    }catch(ex){
-      setError('Network error. Please try again.');
-      btn.disabled = false;
-      btn.textContent = 'Continue to secure checkout';
-    }
-  });
-})();
-</script>
-</body></html>`;
-}
 
 function notFoundPage() {
   return `<!DOCTYPE html>
@@ -961,58 +1034,114 @@ function notFoundPage() {
 }
 
 
-function thankYouPage(
-  camp: any,
-  amount: number,
-  currency: string,
-  donorName: string,
-  isAnonymous: boolean,
-  reference: string,
-  donationId: string,
-  baseUrl: string,
-  campaignId: string,
-  donorEmailHint: string | null,
-  appleUrl: string,
-  playUrl: string,
-  loginUrl: string
-) {
+function thankYouPage(opts: {
+  camp: { title: string; org_name: string };
+  amount: number;
+  currency: string;
+  donorName: string;
+  isAnonymous: boolean;
+  reference: string;
+  donationId: string;
+  baseUrl: string;
+  campaignId: string;
+  donorEmailHint: string | null;
+  appleUrl: string;
+  playUrl: string;
+  loginUrl: string;
+  pageState: "succeeded" | "processing" | "failed" | "missing";
+  sessionId: string;
+  apiBase: string;
+  webDonateUrl: string;
+  paymentStatus: string;
+  supportEmail?: string;
+  feeBreakdown?: DonationFeeBreakdown | null;
+  fundOrgName?: string | null;
+}) {
+  const {
+    camp,
+    amount,
+    currency,
+    donorName,
+    isAnonymous,
+    reference,
+    donationId,
+    baseUrl,
+    campaignId,
+    donorEmailHint,
+    appleUrl,
+    playUrl,
+    loginUrl,
+    pageState,
+    sessionId,
+    apiBase,
+    webDonateUrl,
+    supportEmail = "support@giveblackapp.com",
+    feeBreakdown = null,
+    fundOrgName = null,
+  } = opts;
+
+  const baseTrimmed = baseUrl.replace(/\/$/, "");
+  const logoUrl = escHtml(`${baseTrimmed}/app/assets/giveblack-wordmark-dark.png`);
+  const supportMail = escHtml(supportEmail);
+
   const amtStr = amount.toLocaleString("en-US", { style: "currency", currency: currency.toUpperCase() });
   const today = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-  const receiptUrl = donationId ? `/c/receipt-pdf?donationId=${encodeURIComponent(donationId)}` : "";
+  const feeBreakdownHtml =
+    feeBreakdown && pageState === "succeeded"
+      ? `<div class="fee-breakdown-card">
+      <h3 class="fee-breakdown-title">Fee Breakdown</h3>
+      <div class="receipt-details fee-breakdown-details">
+        ${feeBreakdownReceiptRowsHtml(feeBreakdown, camp.org_name, { fundOrgName, currency })}
+      </div>
+    </div>`
+      : "";
+  const receiptUrl =
+    donationId && pageState === "succeeded" ? `/c/receipt-pdf?donationId=${encodeURIComponent(donationId)}` : "";
   const receiptAbs = receiptUrl ? `${baseUrl.replace(/\/$/, "")}${receiptUrl}` : "";
   const accountBlock =
-    !isAnonymous && donorEmailHint
-      ? `<div class="account-hint">
+    pageState === "succeeded" && !isAnonymous && donorEmailHint
+      ? `<div class="account-hint glass-card">
       <h3>Track your impact</h3>
-      <p>Sign in to the GiveBlack app with <strong>${escHtml(donorEmailHint)}</strong> to see this donation, your ranking, and more campaigns.</p>
-      <p class="claim-note">If you create a new account with that email, use <strong>Profile → Link donation</strong> in the app and paste your checkout session ID if needed.</p>
-      <a href="${escHtml(loginUrl)}" class="btn-secondary" target="_blank" rel="noopener">Open GiveBlack</a>
+      <p>Download the GiveBlack app and sign in with <strong>${escHtml(donorEmailHint)}</strong> to see this donation in your history.</p>
+      <p class="claim-note">New account? Use <strong>Profile → Link donation</strong> if this gift does not appear automatically.</p>
+      <a href="${escHtml(loginUrl)}" class="btn-outline" target="_blank" rel="noopener">Open GiveBlack</a>
     </div>`
-      : !isAnonymous
-        ? `<div class="account-hint">
+      : pageState === "succeeded" && !isAnonymous
+        ? `<div class="account-hint glass-card">
       <h3>Track your impact</h3>
-      <p><a href="${escHtml(loginUrl)}" target="_blank" rel="noopener">Open GiveBlack</a> and sign in with the same email you used in Stripe to see your donation history.</p>
+      <p><a href="${escHtml(loginUrl)}" class="link-violet" target="_blank" rel="noopener">Open GiveBlack</a> and sign in with the same email you used at checkout.</p>
     </div>`
-        : "";
+        : pageState === "succeeded" && isAnonymous
+          ? `<div class="account-hint glass-card">
+      <h3>Receipt on the way</h3>
+      <p>Your gift was recorded anonymously. Check your email for a receipt from Stripe.</p>
+    </div>`
+          : "";
 
-  return `<!DOCTYPE html>
-<html lang="en"><head>
-<meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Thank You | GiveBlack</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
-<style>${baseStyles()}
-${thankYouStyles()}
-</style>
-</head><body>
-
-<header class="top-bar">
-  <div class="logo">GiveBlack</div>
-</header>
-
-<main class="page">
-  <div class="card thank-you-card">
-
+  let mainContent = "";
+  if (pageState === "processing") {
+    mainContent = `
+    <div class="success-header processing-header">
+      <div class="check-circle processing"><div class="spinner"></div></div>
+      <h1>Confirming your donation…</h1>
+      <p class="subtitle">Payment received. Finishing up (usually a few seconds)</p>
+    </div>
+    <div class="receipt-section">
+      <div class="amount-display">${amtStr}</div>
+      <p class="note" style="text-align:center;">Please keep this page open while we confirm your gift.</p>
+    </div>`;
+  } else if (pageState === "failed" || pageState === "missing") {
+    mainContent = `
+    <div class="success-header failed-header">
+      <div class="check-circle failed">!</div>
+      <h1>${pageState === "missing" ? "Session not found" : "Payment not completed"}</h1>
+      <p class="subtitle">${pageState === "missing" ? "We could not find your checkout session." : "Your payment was not completed or was cancelled."}</p>
+    </div>
+    <div class="receipt-section" style="text-align:center;">
+      <a class="btn-primary" href="${escHtml(webDonateUrl)}" style="text-decoration:none;display:inline-block;width:auto;padding:14px 28px;">Try donating again</a>
+    </div>`;
+  } else {
+    mainContent = `
     <div class="success-header">
       <div class="check-circle">
         <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -1027,6 +1156,7 @@ ${thankYouStyles()}
       <div class="amount-display">${amtStr}</div>
 
       <div class="receipt-details">
+        <div class="receipt-row"><span>Status</span><span style="color:#1cbf72;">Confirmed</span></div>
         <div class="receipt-row"><span>Donor</span><span>${isAnonymous ? "Anonymous" : escHtml(donorName)}</span></div>
         <div class="receipt-row"><span>Campaign</span><span>${escHtml(camp.title)}</span></div>
         <div class="receipt-row"><span>Organization</span><span>${escHtml(camp.org_name)}</span></div>
@@ -1034,55 +1164,151 @@ ${thankYouStyles()}
         ${reference ? `<div class="receipt-row"><span>Reference</span><span style="font-family:monospace">${reference}</span></div>` : ""}
       </div>
 
+      ${feeBreakdownHtml}
+
       ${receiptUrl ? `<div class="receipt-actions">
         <a class="btn-primary" href="${receiptUrl}" download>Download receipt (PDF)</a>
+        <button type="button" class="btn-secondary-outline" id="shareReceiptBtn">Share receipt</button>
         <a class="btn-secondary-outline" href="${receiptUrl}" target="_blank" rel="noopener">Open receipt</a>
         <div class="receipt-link-wrap">
           <div class="receipt-link-label">Receipt link</div>
-          <input class="receipt-link" readonly value="${escHtml(receiptAbs)}" />
-          <div class="copy-hint">Tip: copy this link to share the receipt.</div>
+          <input class="receipt-link" id="receiptLinkInput" readonly value="${escHtml(receiptAbs)}" />
+          <div class="copy-hint" id="copyHint">Tap Share or copy the link to save your receipt.</div>
         </div>
       </div>` : ""}
-    </div>
+    </div>`;
+  }
 
-    <div class="app-section">
+  const apiBaseTrimmed = apiBase.replace(/\/$/, "");
+  const pollScript =
+    pageState === "processing" && sessionId
+      ? `<script>
+(function(){
+  var sessionId=${JSON.stringify(sessionId)};
+  var apiBase=${JSON.stringify(apiBaseTrimmed)};
+  var attempts=0;
+  async function tick(){
+    attempts++;
+    try{
+      await fetch(apiBase + '/api/payments/finalize-checkout-donation', {
+        method:'POST',
+        headers:{'content-type':'application/json'},
+        body: JSON.stringify({ sessionId: sessionId })
+      });
+    }catch(e){}
+    try{
+      var res=await fetch(apiBase + '/api/payments/checkout-status?session_id=' + encodeURIComponent(sessionId));
+      if(res.ok){
+        var data=await res.json();
+        if(data.paymentStatus==='paid' && data.donation && data.donation.status==='succeeded'){
+          location.reload();
+          return;
+        }
+      }
+    }catch(e){}
+    if(attempts < 12){ setTimeout(tick, 650); }
+    else { location.reload(); }
+  }
+  setTimeout(tick, 400);
+})();
+</script>`
+      : "";
+
+  const showAppSection = pageState === "succeeded";
+
+  const shareScript =
+    pageState === "succeeded" && receiptAbs
+      ? `<script>
+(function(){
+  var receiptUrl=${JSON.stringify(receiptAbs)};
+  var receiptTitle=${JSON.stringify(`Donation receipt - ${camp.title}`)};
+  var btn=document.getElementById('shareReceiptBtn');
+  var hint=document.getElementById('copyHint');
+  var input=document.getElementById('receiptLinkInput');
+  if(!btn) return;
+  btn.addEventListener('click', async function(){
+    try{
+      if(navigator.share){
+        await navigator.share({ title: receiptTitle, text: 'Thank you for your gift on GiveBlack.', url: receiptUrl });
+        if(hint) hint.textContent = 'Shared successfully.';
+        return;
+      }
+    }catch(e){ if(e && e.name === 'AbortError') return; }
+    if(input){
+      input.select();
+      input.setSelectionRange(0, 99999);
+      try{
+        if(navigator.clipboard && navigator.clipboard.writeText){
+          await navigator.clipboard.writeText(receiptUrl);
+          if(hint) hint.textContent = 'Receipt link copied to clipboard.';
+          return;
+        }
+      }catch(e2){}
+    }
+    if(hint) hint.textContent = 'Copy the receipt link above to share it.';
+  });
+})();
+</script>`
+      : "";
+
+  return `<!DOCTYPE html>
+<html lang="en" class="dark"><head>
+<meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/>
+<meta name="theme-color" content="#09090b"/>
+<title>Thank You | GiveBlack</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+<style>${webDarkThemeStyles()}${webWizardStepStyles()}${thankYouStyles()}</style>
+</head><body class="has-floating-dock">
+
+<div class="sticky-top-stack">
+<header class="sticky-header">
+  <a href="${escHtml(loginUrl)}" class="logo-link" aria-label="GiveBlack home">
+    <img src="${logoUrl}" alt="GiveBlack" class="wordmark" width="140" height="32"/>
+  </a>
+</header>
+<nav class="wizard-step-nav" role="list" aria-label="Donation steps">
+  ${webDonateStepNavMarkup({ activeStep: 4 })}
+</nav>
+<p class="wizard-current-label">Step <strong>4</strong> of 4: <strong>Thank you</strong></p>
+</div>
+
+<main class="page">
+  <div class="glass-card thank-you-card">
+
+    ${mainContent}
+
+    ${showAppSection ? `<div class="app-section">
       <div class="app-icon">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#1cbf72" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
           <line x1="12" y1="18" x2="12.01" y2="18"></line>
         </svg>
       </div>
-      <h2>Download GiveBlack App</h2>
-      <p>Track your donations, view your impact ranking, and discover more campaigns to support.</p>
-
-      <div class="store-buttons">
-        <a href="${escHtml(appleUrl)}" target="_blank" rel="noopener" class="store-btn apple-btn">
-          <svg width="20" height="24" viewBox="0 0 20 24" fill="#fff">
-            <path d="M16.52 12.58c-.03-2.87 2.34-4.25 2.44-4.31-1.33-1.94-3.4-2.21-4.14-2.24-1.76-.18-3.44 1.04-4.33 1.04-.9 0-2.28-1.01-3.75-.98-1.93.03-3.71 1.12-4.71 2.85-2.01 3.49-.51 8.66 1.44 11.5.96 1.39 2.1 2.95 3.6 2.89 1.44-.06 1.99-.93 3.74-.93 1.74 0 2.24.93 3.76.9 1.56-.03 2.55-1.41 3.49-2.81 1.1-1.61 1.55-3.17 1.58-3.25-.03-.02-3.03-1.16-3.06-4.62l-.06-.04zM13.64 3.87c.8-.97 1.34-2.31 1.19-3.65-1.15.05-2.55.77-3.37 1.73-.74.85-1.38 2.22-1.21 3.53 1.29.1 2.6-.65 3.39-1.61z"/>
-          </svg>
-          <div><small>Download on the</small><div>App Store</div></div>
-        </a>
-        <a href="${escHtml(playUrl)}" target="_blank" rel="noopener" class="store-btn google-btn">
-          <svg width="20" height="22" viewBox="0 0 20 22" fill="#fff">
-            <path d="M1 1l10 10L1 21V1zm2.83 0L14.5 7.23 12.16 9.4 3.83 1zm0 20l8.33-8.4 2.34 2.17L3.83 21zM15.54 8.15l2.82 1.62c.8.46.8 1.6 0 2.06l-2.82 1.62-2.6-2.65 2.6-2.65z"/>
-          </svg>
-          <div><small>Get it on</small><div>Google Play</div></div>
-        </a>
-      </div>
-    </div>
+      <h2>Download the GiveBlack app</h2>
+      <p class="hint">Track donations, view your impact, and discover more campaigns to support.</p>
+    </div>` : ""}
 
     ${accountBlock}
 
+    ${showAppSection ? `<div class="support-section glass-card">
+      <h3>Help &amp; support</h3>
+      <p class="hint">Questions about your donation or receipt? Our team is here to help.</p>
+      <p class="hint"><a href="mailto:${supportMail}" class="link-violet">${supportMail}</a></p>
+    </div>` : ""}
+
     <div class="back-link">
-      <a href="/c/${encodeURIComponent(campaignId)}">← Back to Campaign</a>
+      <a href="/c/${encodeURIComponent(campaignId)}/web">← Donate again</a>
     </div>
   </div>
 
   <footer class="page-footer">
-    <div>GiveBlack: simplifying giving for Black organizations globally</div>
+    <p>Need help? Email <a href="mailto:${supportMail}">${supportMail}</a></p>
+    <p class="footer-muted">GiveBlack: simplifying giving for Black organizations globally</p>
   </footer>
 </main>
-
+${pollScript}
+${shareScript}
 </body></html>`;
 }
 
@@ -1090,16 +1316,82 @@ function escHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+function webDarkThemeStyles() {
+  return `
+*{margin:0;padding:0;box-sizing:border-box;}
+html,body{min-height:100%;background:#09090b;color:#fafafa;}
+body{font-family:'Poppins',system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;}
+a{color:inherit;}
+.sticky-header{position:sticky;top:0;z-index:50;background:rgba(9,9,11,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,0.08);padding:14px 20px;}
+.logo-link{display:inline-flex;align-items:center;text-decoration:none;}
+.wordmark{display:block;height:28px;width:auto;max-width:160px;object-fit:contain;}
+.page{max-width:640px;margin:0 auto;padding:20px 16px 48px;}
+.glass-card{background:rgba(39,39,42,0.45);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,0.1);border-radius:24px;padding:20px;margin-bottom:16px;}
+.glass-input-wrap{border-radius:16px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.05);backdrop-filter:blur(6px);transition:border-color 0.2s,background 0.2s;}
+.glass-input-wrap:focus-within{border-color:rgba(167,139,250,0.65);background:rgba(139,92,246,0.08);}
+.glass-input{width:100%;background:transparent;border:none;padding:16px;font-size:16px;color:#fafafa;outline:none;font-family:inherit;-webkit-appearance:none;border-radius:16px;}
+.glass-input::placeholder{color:rgba(161,161,170,0.85);}
+.field{display:flex;flex-direction:column;gap:8px;margin-bottom:16px;}
+.label{font-size:13px;font-weight:600;color:rgba(161,161,170,0.95);}
+.hint{font-size:12px;color:rgba(161,161,170,0.9);line-height:1.5;}
+.link-violet{color:#a78bfa;text-decoration:none;}
+.link-violet:hover{text-decoration:underline;}
+.btn-primary{display:block;width:100%;padding:16px;background:#1cbf72;color:#fff;border:none;border-radius:16px;font-size:16px;font-weight:700;cursor:pointer;font-family:inherit;transition:background 0.2s,opacity 0.2s;}
+.btn-primary:hover{background:#17a864;}
+.btn-primary:disabled{background:rgba(113,113,122,0.6);cursor:not-allowed;}
+.btn-outline{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:14px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.04);color:#fafafa;font-size:13px;font-weight:600;text-decoration:none;transition:background 0.2s;}
+.btn-outline:hover{background:rgba(255,255,255,0.08);}
+.btn-store-sm{font-size:12px;padding:8px 12px;}
+.hero-card{padding:0;overflow:hidden;}
+.hero-image-wrap{width:100%;aspect-ratio:16/9;background:#18181b;overflow:hidden;}
+.hero-image{width:100%;height:100%;object-fit:cover;display:block;}
+.hero-body{padding:18px 20px 20px;}
+.hero-body h1{font-size:22px;font-weight:700;line-height:1.25;margin-bottom:8px;}
+.hero-desc{font-size:14px;color:rgba(212,212,216,0.92);line-height:1.55;margin-bottom:12px;}
+.beneficiary{font-size:12px;color:rgba(161,161,170,0.95);}
+.beneficiary strong{color:#e4e4e7;}
+.progress-wrap{margin:12px 0 4px;}
+.progress-meta{display:flex;justify-content:space-between;font-size:12px;color:rgba(161,161,170,0.95);margin-bottom:6px;}
+.progress-track{height:8px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;}
+.progress-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#1cbf72,#22d87a);}
+.raised-only{font-size:13px;color:#1cbf72;font-weight:600;margin:8px 0;}
+.form-card{padding:22px 20px;}
+.form-heading{font-size:20px;font-weight:600;line-height:1.3;margin-bottom:6px;}
+.form-heading-light{font-weight:400;color:rgba(212,212,216,0.9);}
+.form-sub{font-size:13px;color:rgba(161,161,170,0.95);margin-bottom:18px;line-height:1.45;}
+.amount-chips{display:flex;flex-wrap:wrap;gap:8px;}
+.chip{border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.04);border-radius:999px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;color:#fafafa;transition:all 0.15s;}
+.chip.active{background:rgba(28,191,114,0.15);border-color:rgba(28,191,114,0.65);color:#86efac;}
+.anon-row{margin-bottom:14px;}
+.checkbox-label{display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:14px;color:rgba(250,250,250,0.92);}
+.custom-checkbox{width:18px;height:18px;margin-top:2px;accent-color:#1cbf72;flex-shrink:0;}
+.account-section{margin:8px 0 18px;padding:16px!important;}
+.account-title{font-size:15px;font-weight:700;margin-bottom:6px;}
+.account-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;}
+.account-foot{margin-top:10px;}
+.turnstile-wrap{margin:12px 0 4px;}
+.actions{margin-top:8px;}
+.err{color:#f87171;font-size:13px;margin-top:10px;min-height:18px;text-align:center;}
+.cancel-banner{background:rgba(234,179,8,0.12);border:1px solid rgba(234,179,8,0.35);color:#fde68a;border-radius:14px;padding:12px 14px;font-size:14px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.cancel-dismiss{border:0;background:transparent;font-size:22px;line-height:1;cursor:pointer;color:#fde68a;padding:0 4px;}
+.fundraiser-banner{background:rgba(28,191,114,0.12);border:1px solid rgba(28,191,114,0.35);color:#86efac;border-radius:14px;padding:12px 14px;font-size:14px;font-weight:600;margin-bottom:14px;}
+.page-footer{text-align:center;padding:20px 0 0;font-size:13px;color:rgba(161,161,170,0.95);}
+.page-footer a{color:#a78bfa;text-decoration:none;}
+.page-footer a:hover{text-decoration:underline;}
+.footer-muted{font-size:11px;margin-top:6px;color:rgba(113,113,122,0.95);}
+`;
+}
+
 function baseStyles() {
   return `
 *{margin:0;padding:0;box-sizing:border-box;}
 body{font-family:'Poppins',sans-serif;background:#f5f5f5;color:#111;min-height:100vh;}
 .top-bar{background:#111;padding:16px 24px;display:flex;align-items:center;}
-.logo{color:#059669;font-weight:800;font-size:20px;letter-spacing:0.5px;}
+.logo{color:#1cbf72;font-weight:800;font-size:20px;letter-spacing:0.5px;}
 .page{max-width:520px;margin:0 auto;padding:24px 16px 40px;}
 .card{background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,0.08);}
-.btn-primary{display:block;width:100%;padding:16px;background:#059669;color:#fff;border:none;border-radius:12px;font-size:16px;font-weight:700;cursor:pointer;font-family:inherit;transition:background 0.2s;}
-.btn-primary:hover{background:#047857;}
+.btn-primary{display:block;width:100%;padding:16px;background:#1cbf72;color:#fff;border:none;border-radius:12px;font-size:16px;font-weight:700;cursor:pointer;font-family:inherit;transition:background 0.2s;}
+.btn-primary:hover{background:#1cbf72;}
 .btn-primary:disabled{background:#9ca3af;cursor:not-allowed;}
 .page-footer{text-align:center;padding:24px 0 0;font-size:12px;color:#9ca3af;}
 .error-msg{color:#dc2626;font-size:13px;margin-top:8px;text-align:center;min-height:18px;}
@@ -1109,49 +1401,55 @@ body{font-family:'Poppins',sans-serif;background:#f5f5f5;color:#111;min-height:1
 
 function thankYouStyles() {
   return `
-.thank-you-card{padding:0;}
-.success-header{background:linear-gradient(135deg,#059669,#047857);padding:40px 24px;text-align:center;color:#fff;}
-.check-circle{width:64px;height:64px;background:rgba(255,255,255,0.2);border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;}
+.thank-you-card{padding:0;overflow:hidden;}
+.success-header{background:linear-gradient(135deg,rgba(28,191,114,0.35),rgba(28,191,114,0.12));padding:36px 24px;text-align:center;border-bottom:1px solid rgba(255,255,255,0.08);}
+.processing-header{background:linear-gradient(135deg,rgba(14,165,233,0.35),rgba(2,132,199,0.12));}
+.failed-header{background:linear-gradient(135deg,rgba(113,113,122,0.35),rgba(75,85,99,0.12));}
+.check-circle{width:64px;height:64px;background:rgba(255,255,255,0.12);border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;}
+.check-circle.failed{font-size:28px;font-weight:800;color:#fafafa;}
+.check-circle.processing{background:rgba(255,255,255,0.1);}
+.spinner{width:28px;height:28px;border:3px solid rgba(255,255,255,0.25);border-top-color:#fff;border-radius:50%;animation:spin 0.8s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
 .success-header h1{font-size:22px;font-weight:700;margin-bottom:6px;}
-.subtitle{opacity:0.85;font-size:14px;}
+.subtitle{opacity:0.85;font-size:14px;color:rgba(212,212,216,0.9);}
 .receipt-section{padding:24px;}
-.amount-display{text-align:center;font-size:36px;font-weight:800;color:#059669;margin-bottom:20px;}
-.receipt-details{background:#f9fafb;border-radius:10px;padding:16px;border:1px solid #f3f4f6;}
-.receipt-row{display:flex;justify-content:space-between;padding:10px 0;font-size:13px;border-bottom:1px solid #f3f4f6;}
+.amount-display{text-align:center;font-size:36px;font-weight:800;color:#1cbf72;margin-bottom:20px;}
+.receipt-details{background:rgba(255,255,255,0.04);border-radius:14px;padding:16px;border:1px solid rgba(255,255,255,0.08);}
+.receipt-row{display:flex;justify-content:space-between;padding:10px 0;font-size:13px;border-bottom:1px solid rgba(255,255,255,0.06);}
 .receipt-row:last-child{border-bottom:none;}
-.receipt-row span:first-child{color:#6b7280;}
-.receipt-row span:last-child{font-weight:600;color:#111;}
+.receipt-row span:first-child{color:rgba(161,161,170,0.95);}
+.receipt-row span:last-child{font-weight:600;color:#fafafa;}
+.fee-breakdown-card{margin-top:16px;}
+.fee-breakdown-title{font-size:16px;font-weight:700;color:#fafafa;margin-bottom:10px;}
+.fee-breakdown-details{margin-top:0;}
+.receipt-row.fee-org-row span:last-child{color:#1cbf72;}
+.receipt-row.fee-total-row span{font-size:15px;font-weight:800;color:#fafafa;}
 .receipt-actions{display:flex;flex-direction:column;gap:10px;margin-top:16px;}
-.btn-secondary-outline{display:block;width:100%;padding:14px 16px;background:#fff;color:#111;border:1px solid #e5e7eb;border-radius:12px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit;transition:background 0.2s;}
-.btn-secondary-outline:hover{background:#f9fafb;}
-.copy-hint{min-height:18px;font-size:12px;color:#6b7280;text-align:center;}
-.receipt-link-wrap{border:1px solid #e5e7eb;border-radius:12px;padding:12px;background:#fff;}
-.receipt-link-label{font-size:12px;color:#6b7280;margin-bottom:6px;font-weight:600;}
-.receipt-link{width:100%;padding:10px 12px;border-radius:10px;border:1px solid #f3f4f6;background:#f9fafb;color:#111;font-size:12px;outline:none;}
+.btn-secondary-outline{display:block;width:100%;padding:14px 16px;background:rgba(255,255,255,0.04);color:#fafafa;border:1px solid rgba(255,255,255,0.12);border-radius:14px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit;text-decoration:none;text-align:center;transition:background 0.2s;}
+.btn-secondary-outline:hover{background:rgba(255,255,255,0.08);}
+.copy-hint{min-height:18px;font-size:12px;color:rgba(161,161,170,0.9);text-align:center;}
+.receipt-link-wrap{border:1px solid rgba(255,255,255,0.1);border-radius:14px;padding:12px;background:rgba(255,255,255,0.03);}
+.receipt-link-label{font-size:12px;color:rgba(161,161,170,0.95);margin-bottom:6px;font-weight:600;}
+.receipt-link{width:100%;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.08);background:rgba(9,9,11,0.5);color:#e4e4e7;font-size:12px;outline:none;font-family:monospace;}
 .app-section{padding:0 24px 24px;text-align:center;}
-.app-icon{width:56px;height:56px;background:#f0fdf4;border-radius:14px;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;}
+.app-icon{width:56px;height:56px;background:rgba(28,191,114,0.12);border-radius:14px;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;}
 .app-section h2{font-size:18px;font-weight:700;margin-bottom:6px;}
-.app-section p{font-size:13px;color:#6b7280;margin-bottom:16px;line-height:1.5;}
 .store-buttons{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;}
-.store-btn{display:flex;align-items:center;gap:8px;padding:10px 16px;border-radius:10px;text-decoration:none;color:#fff;font-size:13px;transition:opacity 0.2s;}
-.store-btn:hover{opacity:0.9;}
+.store-btn{display:flex;align-items:center;gap:8px;padding:10px 16px;border-radius:12px;text-decoration:none;color:#fff;font-size:13px;transition:opacity 0.2s;border:1px solid rgba(255,255,255,0.1);}
+.store-btn:hover{opacity:0.92;}
 .store-btn small{font-size:10px;opacity:0.8;display:block;line-height:1;}
 .store-btn div div{font-weight:600;font-size:14px;line-height:1.2;}
-.apple-btn{background:#111;}
-.google-btn{background:#111;}
+.apple-btn,.google-btn{background:#18181b;}
 .back-link{text-align:center;padding:16px 24px 24px;}
-.back-link a{color:#059669;font-size:14px;font-weight:500;text-decoration:none;}
+.back-link a{color:#a78bfa;font-size:14px;font-weight:500;text-decoration:none;}
 .back-link a:hover{text-decoration:underline;}
-.account-hint{padding:0 24px 20px;text-align:left;}
-.account-hint h3{font-size:16px;font-weight:700;margin-bottom:8px;color:#111;}
-.account-hint p{font-size:13px;color:#6b7280;line-height:1.5;margin-bottom:10px;}
-.claim-note{font-size:12px!important;color:#9ca3af!important;}
-.btn-secondary{display:inline-block;margin-top:8px;padding:10px 18px;background:#fff;color:#059669;border:2px solid #059669;border-radius:10px;font-size:14px;font-weight:600;text-decoration:none;}
-.btn-secondary:hover{background:#f0fdf4;}
-
-/* Keep buttons tappable on narrow screens */
-@media (max-width: 420px){
-  .btn-primary,.btn-secondary-outline{padding:14px 14px;}
+.account-hint{margin:0 24px 20px;padding:16px!important;text-align:left;}
+.account-hint h3{font-size:16px;font-weight:700;margin-bottom:8px;}
+.support-section{margin:0 24px 20px;padding:16px!important;text-align:left;}
+.support-section h3{font-size:16px;font-weight:700;margin-bottom:8px;}
+.claim-note{font-size:12px!important;color:rgba(113,113,122,0.95)!important;}
+@media (max-width:420px){
+  .btn-primary,.btn-secondary-outline{padding:14px;}
 }
 `;
 }

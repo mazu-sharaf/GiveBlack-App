@@ -1,6 +1,6 @@
 const GOLD = "#D4AF37";
 const BLACK = "#0A0A0A";
-const GREEN = "#2D9E6B";
+const GREEN = "#1cbf72";
 const CREAM = "#FAF8F4";
 const WHITE = "#FFFFFF";
 
@@ -94,7 +94,7 @@ export const lightTheme: ThemeColors = {
   iconBgOrange: "#FFF3E0",
   iconBgRed: "#FFEBEE",
   iconBgGrey: "#F5F5F5",
-  iconFgGreen: "#2E7D32",
+  iconFgGreen: "#1cbf72",
   iconFgBlue: "#1565C0",
   iconFgPurple: "#7B1FA2",
   iconFgOrange: "#E65100",
@@ -109,7 +109,7 @@ export const lightTheme: ThemeColors = {
   cancelPillBg: "#fef3c7",
   cancelPillBorder: "#fde68a",
   cancelPillText: "#92400e",
-  statusActive: "#10b981",
+  statusActive: "#1cbf72",
   statusDraft: "#94a3b8",
   statusCompleted: "#6366f1",
   statusPaused: "#F59E0B",
@@ -125,13 +125,13 @@ export const lightTheme: ThemeColors = {
   institutionalCardTextFaint: "#d1d5db",
   planFreeAccent: "#64748b",
   linkAccent: "#2563eb",
-  categoryDefaultAccent: "#059669",
+  categoryDefaultAccent: "#1cbf72",
 };
 
 export const darkTheme: ThemeColors = {
   primary: "#F5F5F5",
   gold: "#E8C547",
-  green: "#3DBB7F",
+  green: "#1cbf72",
   cream: "#121212",
   white: "#1E1E1E",
   background: "#121212",
@@ -146,7 +146,7 @@ export const darkTheme: ThemeColors = {
   tabBarBg: "#1A1A1A",
   cardBg: "#1E1E1E",
   modalOverlay: "rgba(0,0,0,0.6)",
-  walletBg: "#1B5E3B",
+  walletBg: "#127a49",
   successBg: "#1B3A26",
   errorBg: "#3A1B1B",
   sliderInactive: "#2E2E2E",
@@ -156,7 +156,7 @@ export const darkTheme: ThemeColors = {
   iconBgOrange: "#3D2A1B",
   iconBgRed: "#3D1515",
   iconBgGrey: "#2A2A2A",
-  iconFgGreen: "#4CAF50",
+  iconFgGreen: "#1cbf72",
   iconFgBlue: "#42A5F5",
   iconFgPurple: "#CE93D8",
   iconFgOrange: "#FFB74D",
@@ -171,7 +171,7 @@ export const darkTheme: ThemeColors = {
   cancelPillBg: "#2D2500",
   cancelPillBorder: "#5C4A00",
   cancelPillText: "#FFC947",
-  statusActive: "#10b981",
+  statusActive: "#1cbf72",
   statusDraft: "#94a3b8",
   statusCompleted: "#6366f1",
   statusPaused: "#F59E0B",
@@ -187,7 +187,7 @@ export const darkTheme: ThemeColors = {
   institutionalCardTextFaint: "#d1d5db",
   planFreeAccent: "#64748b",
   linkAccent: "#60a5fa",
-  categoryDefaultAccent: "#059669",
+  categoryDefaultAccent: "#1cbf72",
 };
 
 const Colors = {
@@ -216,7 +216,7 @@ const Colors = {
   planFreeAccent: "#64748b",
   planInstitutionalAccent: "#1a1a2e",
   linkAccent: "#60a5fa",
-  categoryDefaultAccent: "#059669",
+  categoryDefaultAccent: "#1cbf72",
   light: {
     text: BLACK,
     background: CREAM,

@@ -41,6 +41,10 @@ function adminSpaUrl(pathname: string): string {
 async function getAdminRecipientEmails(): Promise<string[]> {
   const list: string[] = [];
   if (env.ADMIN_EMAIL) list.push(env.ADMIN_EMAIL.trim());
+  if (env.ADMIN_EMAIL_2) {
+    const second = env.ADMIN_EMAIL_2.trim();
+    if (second && !list.some((x) => x.toLowerCase() === second.toLowerCase())) list.push(second);
+  }
   const rows = await db.query("select email from admin_emails order by created_at asc");
   for (const row of rows.rows as { email: string }[]) {
     const e = row?.email?.trim();
@@ -67,6 +71,7 @@ async function notifyAdmins(subject: string, html: string, tags: string[]): Prom
     bcc: rest.length ? rest.map((email) => ({ email })) : undefined,
     tags,
   });
+  console.info(`[admin-notify] Sent "${subject}" to ${first}${rest.length ? ` (+${rest.length} admin BCC)` : ""}`);
 }
 
 export async function notifyAdminsNewCharityRequest(input: {

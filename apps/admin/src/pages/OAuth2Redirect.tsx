@@ -29,7 +29,8 @@ export default function OAuth2Redirect() {
         const role: AdminRole = ["admin", "super_admin", "manager", "staff"].includes(result.role)
           ? (result.role as AdminRole)
           : "staff";
-        setAuthenticatedFromApi("", role, result.name);
+        const email = String((result as { email?: string }).email || "").trim();
+        setAuthenticatedFromApi(email, role, result.name);
         nav("/");
       } catch (e: unknown) {
         toast.error(e instanceof Error ? e.message : "Google login failed");

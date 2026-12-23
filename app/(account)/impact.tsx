@@ -10,6 +10,7 @@ import { useAuth } from "@/context/AuthContext";
 import { getApiUrl } from "@/lib/query-client";
 import { resolveAvatarUrl } from "@/lib/avatar-url";
 import { getPreferredDisplayName } from "@/lib/user-display";
+import { topDonorDisplayName, topDonorInitial } from "@/lib/top-donor-display";
 import AppHeader from "@/components/AppHeader";
 import GuestLockSheet from "@/components/GuestLockSheet";
 
@@ -94,9 +95,11 @@ function ImpactContent() {
             <Text style={[styles.name, { color: c.text }]} numberOfLines={1} ellipsizeMode="tail">
               {displayName}
             </Text>
-            <Text style={[styles.email, { color: c.textMuted }]} numberOfLines={1} ellipsizeMode="tail">
-              {user?.email || ""}
-            </Text>
+            {user?.email ? (
+              <Text style={[styles.email, { color: c.textMuted }]} numberOfLines={1} ellipsizeMode="tail">
+                {user.email}
+              </Text>
+            ) : null}
             <Text style={[styles.metric, { color: c.text }]}>
               Total donated: ${total.toFixed(2)}
             </Text>
@@ -132,17 +135,17 @@ function ImpactContent() {
                   />
                 ) : (
                   <View style={[styles.donorAvatar, { backgroundColor: c.green }]}>
-                    <Text style={styles.donorInitial}>
-                      {(d.first_name || d.name || "U").charAt(0).toUpperCase()}
-                    </Text>
+                    <Text style={styles.donorInitial}>{topDonorInitial(d)}</Text>
                   </View>
                 )}
               </View>
               <View style={styles.donorText}>
-                <Text style={[styles.donorName, { color: c.text }]} numberOfLines={2} ellipsizeMode="tail">
-                  {d.last_name
-                    ? `${d.first_name || ""} ${d.last_name}`.trim()
-                    : d.name}
+                <Text
+                  style={[styles.donorName, { color: c.text }]}
+                  numberOfLines={2}
+                  ellipsizeMode="tail"
+                >
+                  {topDonorDisplayName(d)}
                 </Text>
               </View>
               <View style={styles.donorAmount}>
@@ -350,14 +353,22 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.white,
   },
-  donorText: { flex: 1, minWidth: 0 },
+  donorText: {
+    flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
+    marginRight: 8,
+  },
   donorName: {
     fontFamily: "SpaceGrotesk_500Medium",
     fontSize: 13,
+    flexShrink: 1,
   },
   donorAmount: {
+    flexShrink: 0,
     alignItems: "flex-end",
-    minWidth: 80,
+    minWidth: 72,
+    maxWidth: "42%",
   },
   amount: {
     fontFamily: "SpaceGrotesk_600SemiBold",

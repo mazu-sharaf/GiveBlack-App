@@ -3,8 +3,8 @@
  * resolves them to file-based routes.
  *
  * Universal-link share URLs use the short form /c/:id (served by the web
- * backend with OG tags for crawlers). The native app has no /c/[id] route,
- * so we redirect to /campaign/[id] which is the correct in-app route.
+ * backend with OG tags for crawlers). We remap to /campaign/[id] for in-app
+ * navigation; app/c/[id].tsx is a fallback forwarder if this hook is skipped.
  *
  * All other valid internal paths are left unchanged so Expo Router can
  * resolve them normally (e.g. /donate/[orgId], /campaign/[id], etc.).
@@ -32,16 +32,19 @@ export function redirectSystemPath({
     return `/checkout-result${checkoutLink[1] ?? ""}`;
   }
 
-  // /link/c/:id  →  /campaign/:id  (universal-link deep links)
+  // Universal Links: /link/c/:id and /c/:id (not /web or thank-you pages).
   const campaignLink = path.match(/^\/link\/c\/([^/?#]+)(.*)/);
   if (campaignLink) {
     return `/campaign/${campaignLink[1]}${campaignLink[2] ?? ""}`;
   }
 
-  // /c/:id  →  /campaign/:id  (campaign share-link short URLs)
   const campaignShort = path.match(/^\/c\/([^/?#]+)(.*)/);
   if (campaignShort) {
-    return `/campaign/${campaignShort[1]}${campaignShort[2] ?? ""}`;
+    const rest = campaignShort[2] ?? "";
+    if (rest.startsWith("/web") || rest.startsWith("/thank-you")) {
+      return path;
+    }
+    return `/campaign/${campaignShort[1]}${rest}`;
   }
 
   // Return the original path so Expo Router can handle known routes directly

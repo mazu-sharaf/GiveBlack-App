@@ -28,10 +28,6 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAXsAAABQCAYAAAD4ItVKAAAQAElEQVR4Aex
     if (hasBreakdown) {
       breakdownRows += `
         <tr>
-          <td style="padding:10px 0;font-size:13px;color:#4b5563;border-bottom:1px solid #f3f4f6;">Amount to ${params.orgName}</td>
-          <td style="padding:10px 0;font-size:13px;font-weight:600;color:#059669;text-align:right;border-bottom:1px solid #f3f4f6;">${fmt(params.orgAmount!)}</td>
-        </tr>
-        <tr>
           <td style="padding:10px 0;font-size:13px;color:#4b5563;border-bottom:1px solid #f3f4f6;">Platform Fee (3%)</td>
           <td style="padding:10px 0;font-size:13px;font-weight:600;color:#374151;text-align:right;border-bottom:1px solid #f3f4f6;">${fmt(params.platformFee!)}</td>
         </tr>`;
@@ -49,6 +45,11 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAXsAAABQCAYAAAD4ItVKAAAQAElEQVR4Aex
           <td style="padding:10px 0;font-size:13px;font-weight:600;color:#374151;text-align:right;border-bottom:1px solid #f3f4f6;">${fmt(params.endowmentContribution)}</td>
         </tr>`;
       }
+      breakdownRows += `
+        <tr>
+          <td style="padding:10px 0;font-size:13px;color:#4b5563;border-bottom:1px solid #f3f4f6;">Amount to ${params.orgName}</td>
+          <td style="padding:10px 0;font-size:13px;font-weight:600;color:#1cbf72;text-align:right;border-bottom:1px solid #f3f4f6;">${fmt(params.orgAmount!)}</td>
+        </tr>`;
     }
 
     return `<!DOCTYPE html>
@@ -66,7 +67,7 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAXsAAABQCAYAAAD4ItVKAAAQAElEQVR4Aex
   <body>
   <div style="width:100%;max-width:595px;margin:0 auto;padding:0;">
 
-    <div style="background:#059669;padding:32px 40px 28px;text-align:center;">
+    <div style="background:#1cbf72;padding:32px 40px 28px;text-align:center;">
       <div style="margin-bottom:10px;">
         ${logoImgWhite}
       </div>
@@ -76,7 +77,7 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAXsAAABQCAYAAAD4ItVKAAAQAElEQVR4Aex
     </div>
 
     <div style="background:#f0fdf4;padding:28px 40px;text-align:center;border-bottom:1px solid #dcfce7;">
-      <div style="font-size:42px;font-weight:800;color:#059669;letter-spacing:-1px;">
+      <div style="font-size:42px;font-weight:800;color:#1cbf72;letter-spacing:-1px;">
         ${fmt(params.totalCharged)}
       </div>
       <div style="font-size:13px;color:#6b7280;margin-top:6px;">
@@ -114,11 +115,11 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAXsAAABQCAYAAAD4ItVKAAAQAElEQVR4Aex
         <table style="width:100%;border-collapse:collapse;">
           ${breakdownRows}
         </table>
-        <div style="margin-top:14px;padding-top:14px;border-top:2px solid #059669;">
+        <div style="margin-top:14px;padding-top:14px;border-top:2px solid #1cbf72;">
           <table style="width:100%;border-collapse:collapse;">
             <tr>
               <td style="font-size:14px;font-weight:700;color:#111;">Total Charged</td>
-              <td style="font-size:20px;font-weight:800;color:#059669;text-align:right;">${fmt(params.totalCharged)}</td>
+              <td style="font-size:20px;font-weight:800;color:#1cbf72;text-align:right;">${fmt(params.totalCharged)}</td>
             </tr>
           </table>
         </div>
@@ -130,7 +131,7 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAXsAAABQCAYAAAD4ItVKAAAQAElEQVR4Aex
         <table style="width:100%;border-collapse:collapse;">
           <tr>
             <td style="font-size:14px;font-weight:700;color:#111;">Total</td>
-            <td style="font-size:20px;font-weight:800;color:#059669;text-align:right;">${fmt(params.totalCharged)}</td>
+            <td style="font-size:20px;font-weight:800;color:#1cbf72;text-align:right;">${fmt(params.totalCharged)}</td>
           </tr>
         </table>
       </div>
@@ -151,7 +152,7 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAXsAAABQCAYAAAD4ItVKAAAQAElEQVR4Aex
       <div style="font-size:10px;color:#9ca3af;line-height:1.6;">
         Simplifying giving, donating, and fundraising<br/>for Black organizations globally
       </div>
-      <div style="font-size:10px;color:#059669;margin-top:6px;font-weight:500;">
+      <div style="font-size:10px;color:#1cbf72;margin-top:6px;font-weight:500;">
         giveblackapp.com
       </div>
     </div>

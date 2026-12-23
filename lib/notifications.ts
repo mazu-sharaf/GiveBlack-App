@@ -1,32 +1,36 @@
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import { registerDevicePushToken } from "@/lib/query-client";
+import { getExpoNotifications, isPushNotificationsSupported } from "@/lib/expo-notifications-safe";
 
-const isExpoGo = Constants.executionEnvironment === "storeClient";
-
-let Notifications: typeof import("expo-notifications") | null = null;
 let Device: typeof import("expo-device") | null = null;
 
-try {
-  Notifications = require("expo-notifications");
-  Device = require("expo-device");
-
-  if (Notifications) {
-    Notifications.setNotificationHandler({
-      handleNotification: async () =>
-        ({
-          shouldShowAlert: true,
-          shouldPlaySound: true,
-          shouldSetBadge: true,
-        }) as any,
-    });
+if (isPushNotificationsSupported()) {
+  try {
+    Device = require("expo-device");
+    const Notifications = getExpoNotifications();
+    if (Notifications) {
+      Notifications.setNotificationHandler({
+        handleNotification: async () =>
+          ({
+            shouldShowAlert: true,
+            shouldPlaySound: true,
+            shouldSetBadge: true,
+          }) as any,
+      });
+    }
+  } catch (e) {
+    console.log("expo-notifications not available:", e);
   }
-} catch (e) {
-  console.log("expo-notifications not available:", e);
+}
+
+function notifications() {
+  return getExpoNotifications();
 }
 
 /** Android notification channels (ids must match server push payload channelId when set). */
 export async function ensureAndroidNotificationChannels(): Promise<void> {
+  const Notifications = notifications();
   if (Platform.OS !== "android" || !Notifications) return;
   const ch = Notifications.AndroidImportance.DEFAULT;
   await Notifications.setNotificationChannelAsync("default", {
@@ -66,6 +70,7 @@ export async function ensureAndroidNotificationChannels(): Promise<void> {
  * Call after login when session.accessToken is available.
  */
 export async function registerPushTokenWithAuth(accessToken: string): Promise<string | null> {
+  const Notifications = notifications();
   if (Platform.OS === "web" || !Notifications || !Device) return null;
 
   if (!Device.isDevice) {
@@ -73,8 +78,10 @@ export async function registerPushTokenWithAuth(accessToken: string): Promise<st
     return null;
   }
 
-  if (isExpoGo) {
-    console.log("[push] Skipping remote push registration: Expo Go does not support remote/background push notifications (SDK 53+). Build a development build via EAS to enable push.");
+  if (!isPushNotificationsSupported()) {
+    console.log(
+      "[push] Skipping remote push: use the GiveBlack dev build or APK (Expo Go does not support remote push on SDK 53+)."
+    );
     return null;
   }
 
@@ -94,8 +101,7 @@ export async function registerPushTokenWithAuth(accessToken: string): Promise<st
 
     await ensureAndroidNotificationChannels();
 
-    const projectId =
-      Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
+    const projectId = Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
     const tokenData = await Notifications.getExpoPushTokenAsync(
       projectId ? { projectId } : undefined
     );
@@ -124,6 +130,7 @@ export async function scheduleLocalNotification(
   body: string,
   delaySeconds: number = 0
 ): Promise<void> {
+  const Notifications = notifications();
   if (Platform.OS === "web" || !Notifications) return;
 
   try {

@@ -153,7 +153,7 @@ export async function notifyCharityApplicationApproved(
   orgId: string
 ): Promise<void> {
   const title = "Application approved";
-  const body = `${charityName} is approved on GiveBlack. Open the app to manage your organization and campaigns.`;
+  const body = `${charityName} is approved on GiveBlack. Sign in at org.giveblackapp.com/login or use Charity login in the GiveBlack app.`;
   try {
     await insertUserNotification(userId, title, body, "success");
   } catch (e) {

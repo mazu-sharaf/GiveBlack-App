@@ -22,6 +22,8 @@ import * as WebBrowser from "expo-web-browser";
 
 interface SubData {
   org_id: string | null;
+  subscription_trial?: { eligible: boolean; days: number };
+  growth_trial?: { eligible: boolean; days: number };
   stripe_subscription_id?: string | null;
   subscription: {
     tier: string;
@@ -56,6 +58,7 @@ const PLANS = [
     priceNum: 99,
     period: "/month",
     features: [
+      "7-day free trial, card required",
       "5 community campaigns",
       "Up to $50,000 goal per campaign",
       "7-day payout hold before funds transfer",
@@ -73,6 +76,7 @@ const PLANS = [
     priceNum: 249,
     period: "/month",
     features: [
+      "7-day free trial, card required",
       "Unlimited community campaigns",
       "Unlimited goal per campaign",
       "7-day payout hold before funds transfer",
@@ -91,7 +95,7 @@ const FAQ = [
   },
   {
     q: "How do I cancel my subscription?",
-    a: "Tap 'Cancel Plan' on your current plan card. Your plan will remain active until the end of the current billing period.",
+    a: "Tap 'Cancel Plan' anytime. During your free trial, canceling ends the trial immediately and you will not be charged. After the trial, canceling keeps your plan until the end of the current billing period.",
   },
   {
     q: "How do I update my payment method?",
@@ -176,6 +180,10 @@ export default function SubscriptionsTab() {
   const onRefresh = () => { setRefreshing(true); loadData(); };
 
   const currentTier = subData?.subscription.tier || "free";
+  const trialDays =
+    (subData?.subscription_trial?.eligible ? subData.subscription_trial.days : 0) ||
+    (subData?.growth_trial?.eligible ? subData.growth_trial.days : 0);
+  const isTrialing = subData?.subscription.status === "trialing";
   const cancelAtPeriodEnd = subData?.subscription.cancel_at_period_end || false;
   const nextBilling = subData?.subscription.current_period_end
     ? new Date(subData.subscription.current_period_end).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })
@@ -195,7 +203,25 @@ export default function SubscriptionsTab() {
     try {
       const nativeAvailable = await isNativeStripeAvailable();
       if (!nativeAvailable || Platform.OS === "web") {
-        Alert.alert("Native payments unavailable", "Please use an iOS/Android build with Stripe native module enabled.");
+        const successUrl =
+          Platform.OS === "web" && typeof window !== "undefined"
+            ? `${window.location.origin}/subscriptions?session_id={CHECKOUT_SESSION_ID}`
+            : "https://org.giveblackapp.com/subscriptions?session_id={CHECKOUT_SESSION_ID}";
+        const cancelUrl =
+          Platform.OS === "web" && typeof window !== "undefined"
+            ? `${window.location.origin}/subscriptions`
+            : "https://org.giveblackapp.com/subscriptions";
+        const json = await apiPost<{ url?: string }>(
+          "/api/subscriptions/create-checkout",
+          { org_id: subData.org_id, tier, success_url: successUrl, cancel_url: cancelUrl },
+          token
+        );
+        if (json?.url) {
+          await WebBrowser.openBrowserAsync(json.url);
+          await loadData();
+        } else {
+          Alert.alert("Checkout unavailable", "Could not start checkout. Please try again.");
+        }
         return;
       }
       let json: any;
@@ -286,9 +312,12 @@ export default function SubscriptionsTab() {
   }
 
   function handleCancelPlan() {
+    const trialMsg = isTrialing
+      ? "You are on a free trial. Canceling now ends your trial immediately and you will not be charged."
+      : `You'll keep access until ${nextBilling || "the end of your billing period"}.`;
     Alert.alert(
       "Cancel Plan",
-      `Are you sure you want to cancel your ${currentTier.charAt(0).toUpperCase() + currentTier.slice(1)} plan? You'll keep access until ${nextBilling || "the end of your billing period"}.`,
+      `Are you sure you want to cancel your ${currentTier.charAt(0).toUpperCase() + currentTier.slice(1)} plan? ${trialMsg}`,
       [
         { text: "Keep Plan", style: "cancel" },
         {
@@ -298,13 +327,18 @@ export default function SubscriptionsTab() {
             if (!subData?.org_id || busy) return;
             setBusy(true);
             try {
-              await apiPost(
+              const result = await apiPost<{ canceled_immediately?: boolean }>(
                 "/api/subscriptions/cancel-native",
                 { org_id: subData.org_id },
                 token
               );
               await loadData();
-              Alert.alert("Canceled", "Your plan will remain active until the end of the billing period.");
+              Alert.alert(
+                "Canceled",
+                result?.canceled_immediately
+                  ? "Your trial is canceled. You were not charged and your plan is now Free."
+                  : "Your plan will remain active until the end of the billing period."
+              );
             } catch (e) {
               const msg = e instanceof Error ? e.message : "Could not cancel plan.";
               Alert.alert("Unable to cancel", msg);
@@ -382,7 +416,7 @@ export default function SubscriptionsTab() {
             <View style={[styles.statusPill, { backgroundColor: cancelAtPeriodEnd ? c.warningAmber + "15" : c.green + "15" }]}>
               <View style={[styles.statusDot, { backgroundColor: cancelAtPeriodEnd ? c.warningAmber : c.green }]} />
               <Text style={[styles.statusPillText, { color: cancelAtPeriodEnd ? c.warningAmber : c.green }]}>
-                {cancelAtPeriodEnd ? "Canceling" : (subData?.subscription.status || "active")}
+                {cancelAtPeriodEnd ? "Canceling" : isTrialing ? "Free trial" : (subData?.subscription.status || "active")}
               </Text>
             </View>
           </View>
@@ -398,7 +432,8 @@ export default function SubscriptionsTab() {
 
           {nextBilling && !cancelAtPeriodEnd && (
             <Text style={[styles.billingDate, { color: c.textMuted }]}>
-              Next billing: {nextBilling}
+              {isTrialing ? "Trial ends" : "Next billing"}: {nextBilling}
+              {isTrialing ? `, then ${currentTier === "institutional" ? "$249" : "$99"}/mo` : ""}
             </Text>
           )}
           <View style={[styles.usageMeter, { borderTopColor: c.border }]}>
@@ -515,7 +550,9 @@ export default function SubscriptionsTab() {
                       { color: isInstitutional ? c.institutionalCardBg : Colors.white },
                     ]}
                   >
-                    Upgrade to {plan.name}
+                    {(plan.id === "growth" || plan.id === "institutional") && trialDays > 0
+                      ? `Start ${trialDays}-day free trial`
+                      : `Upgrade to ${plan.name}`}
                   </Text>
                 </Pressable>
               )}

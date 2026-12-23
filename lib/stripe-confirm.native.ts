@@ -128,7 +128,7 @@ export async function presentNativePaymentSheet(
             customerId: params.customerId,
             merchantDisplayName: params.merchantName || "GiveBlack",
             returnURL: params.returnURL,
-            allowsDelayedPaymentMethods: params.allowsDelayedPaymentMethods ?? false,
+            allowsDelayedPaymentMethods: params.allowsDelayedPaymentMethods ?? true,
             ...opts,
           })
         : stripeModule.initPaymentSheet({
@@ -137,15 +137,22 @@ export async function presentNativePaymentSheet(
             customerId: params.customerId,
             merchantDisplayName: params.merchantName || "GiveBlack",
             returnURL: params.returnURL,
-            allowsDelayedPaymentMethods: params.allowsDelayedPaymentMethods ?? false,
+            allowsDelayedPaymentMethods: params.allowsDelayedPaymentMethods ?? true,
             ...opts,
           });
     };
 
     let initResult = await initSheet(walletSheet);
-    // Card-only fallback: if Apple Pay isn't configured on this build, retry without wallet options.
-    if (initResult.error?.message && /merchantidentifier/i.test(initResult.error.message)) {
-      initResult = await initSheet({});
+    // Card-only fallback: wallet config missing on this build (Apple merchant id / Google Pay).
+    if (initResult.error?.message) {
+      const walletErr = initResult.error.message;
+      const retryWithoutWallet =
+        /merchantidentifier/i.test(walletErr) ||
+        /google.?pay/i.test(walletErr) ||
+        /wallet/i.test(walletErr);
+      if (retryWithoutWallet) {
+        initResult = await initSheet({});
+      }
     }
 
     if (initResult.error) {

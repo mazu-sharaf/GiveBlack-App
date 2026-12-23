@@ -23,6 +23,7 @@ import Colors from "@/constants/colors";
 import { APP_VERSION } from "@/constants/version";
 import { apiPost, apiGet, apiPatch, getApiUrl } from "@/lib/query-client";
 import { resolveAvatarUrl } from "@/lib/avatar-url";
+import { getExpoNotifications, isPushNotificationsSupported } from "@/lib/expo-notifications-safe";
 import { useTheme, useThemeColors } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { useApp } from "@/context/AppContext";
@@ -89,8 +90,9 @@ function NotificationsPage() {
 
   const checkPermission = useCallback(async () => {
     if (Platform.OS === "web") return;
+    const Notif = getExpoNotifications();
+    if (!Notif) return;
     try {
-      const Notif = require("expo-notifications") as typeof import("expo-notifications");
       const { status } = await Notif.getPermissionsAsync();
       setPermissionStatus(status);
     } catch {
@@ -100,8 +102,9 @@ function NotificationsPage() {
 
   const requestPermission = useCallback(async () => {
     if (Platform.OS === "web") return;
+    const Notif = getExpoNotifications();
+    if (!Notif) return;
     try {
-      const Notif = require("expo-notifications") as typeof import("expo-notifications");
       const { status } = await Notif.requestPermissionsAsync();
       setPermissionStatus(status);
     } catch {
@@ -164,7 +167,15 @@ function NotificationsPage() {
   return (
     <>
       <InfoSection title="Push notifications">
-        {permissionStatus === "undetermined" && (
+        {!isPushNotificationsSupported() && (
+          <View style={{ padding: 14, gap: 6, borderBottomWidth: 1, borderBottomColor: c.border }}>
+            <Text style={[styles.rowLabel, { color: c.text }]}>Install the GiveBlack app for push</Text>
+            <Text style={[styles.rowDesc, { color: c.textMuted }]}>
+              Expo Go cannot receive remote push notifications. Use the APK or Play Store build to test push.
+            </Text>
+          </View>
+        )}
+        {isPushNotificationsSupported() && permissionStatus === "undetermined" && (
           <Pressable
             onPress={() => void requestPermission()}
             style={{ flexDirection: "row", alignItems: "center", padding: 14, gap: 12, borderBottomWidth: 1, borderBottomColor: c.border }}
@@ -179,7 +190,7 @@ function NotificationsPage() {
             <Ionicons name="chevron-forward" size={16} color={c.textLight} />
           </Pressable>
         )}
-        {permissionStatus === "denied" && (
+        {isPushNotificationsSupported() && permissionStatus === "denied" && (
           <Pressable
             onPress={() => Linking.openSettings()}
             style={{ flexDirection: "row", alignItems: "center", padding: 14, gap: 12, borderBottomWidth: 1, borderBottomColor: c.border }}
@@ -435,6 +446,7 @@ function PrivacyPage() {
                 res = await fetch(url, { method: "POST", headers });
                 if (res.status !== 404) break;
               }
+              if (!res) throw new Error("Failed to delete account. Please try again.");
               const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
               if (!res.ok) {
                 Alert.alert("Could not delete account", body.error || body.message || `Error ${res.status}`);
@@ -473,10 +485,10 @@ function PrivacyPage() {
           `Your data includes:\n- Profile information\n- ${txCount} transactions\n- ${donCount} donations\n- ${cardCount} saved cards\n- Wallet balance: $${data.wallet?.balance || 0}\n\nExported at: ${new Date(data.exportedAt).toLocaleString()}`
         );
       } else {
-        Alert.alert("Error", "Failed to export data. Please try again or contact david.hughes@giveblackapp.com");
+        Alert.alert("Error", "Failed to export data. Please try again or contact support@giveblackapp.com");
       }
     } catch (e) {
-      Alert.alert("Error", "Failed to export data. Please try again or contact david.hughes@giveblackapp.com");
+      Alert.alert("Error", "Failed to export data. Please try again or contact support@giveblackapp.com");
     }
   }
 
@@ -600,8 +612,8 @@ function HelpPage() {
         <SettingRow
           icon="chatbubble-ellipses-outline"
           label="Contact Support"
-          description="Email us at david.hughes@giveblackapp.com"
-          onPress={() => Linking.openURL("mailto:david.hughes@giveblackapp.com")}
+          description="Email us at support@giveblackapp.com"
+          onPress={() => Linking.openURL("mailto:support@giveblackapp.com")}
         />
         <View style={[styles.sep, { backgroundColor: c.border }]} />
         <SettingRow
@@ -668,7 +680,7 @@ function HelpPage() {
         <View style={[styles.sep, { backgroundColor: c.border }]} />
         <FAQItem
           question="How do I get a refund?"
-          answer="Please contact support at david.hughes@giveblackapp.com within 48 hours of your donation. Refunds are processed on a case-by-case basis."
+          answer="Please contact support at support@giveblackapp.com within 48 hours of your donation. Refunds are processed on a case-by-case basis."
         />
       </InfoSection>
       <InfoSection title="Resources">
@@ -749,7 +761,7 @@ function TermsPage() {
           </Text>
           <Text style={[styles.legalHeading, { color: c.text }]}>10. Contact</Text>
           <Text style={[styles.legalText, { color: c.textMuted }]}>
-            For questions about these Terms, contact us at david.hughes@giveblackapp.com or call +1 (832) 425-4484.
+            For questions about these Terms, contact us at support@giveblackapp.com or call +1 (832) 425-4484.
           </Text>
         </View>
       </InfoSection>
@@ -851,7 +863,7 @@ function PrivacyPolicyPage() {
             - Portability: Request your data in a portable, machine-readable format{"\n"}
             - Opt-out: Unsubscribe from marketing communications at any time{"\n"}
             - Restrict Processing: Request that we limit how we use your data{"\n\n"}
-            To exercise any of these rights, visit your Privacy & Security settings in the App or contact us at david.hughes@giveblackapp.com.
+            To exercise any of these rights, visit your Privacy & Security settings in the App or contact us at support@giveblackapp.com.
           </Text>
 
           <Text style={[styles.legalHeading, { color: c.text }]}>7. Children's Privacy</Text>
@@ -878,7 +890,7 @@ function PrivacyPolicyPage() {
           <Text style={[styles.legalText, { color: c.textMuted }]}>
             If you have questions, concerns, or requests regarding this Privacy Policy or our data practices, please contact us:{"\n\n"}
             GiveBlack Support{"\n"}
-            Email: david.hughes@giveblackapp.com{"\n"}
+            Email: support@giveblackapp.com{"\n"}
             Phone: +1 (832) 425-4484{"\n\n"}
             We will respond to your inquiry within 30 business days.
           </Text>
@@ -936,7 +948,7 @@ function TermsOfServicePage() {
 
           <Text style={[styles.legalSubheading, { color: c.text }]}>b. No Refunds</Text>
           <Text style={[styles.legalText, { color: c.textMuted }]}>
-            Donations are generally non-refundable once processed. In exceptional circumstances (such as duplicate charges or processing errors), you may request a refund by contacting david.hughes@giveblackapp.com within 14 days of the transaction.
+            Donations are generally non-refundable once processed. In exceptional circumstances (such as duplicate charges or processing errors), you may request a refund by contacting support@giveblackapp.com within 14 days of the transaction.
           </Text>
 
           <Text style={[styles.legalSubheading, { color: c.text }]}>c. Platform Fees and Payment Processing</Text>
@@ -1037,7 +1049,7 @@ function TermsOfServicePage() {
           <Text style={[styles.legalText, { color: c.textMuted }]}>
             For questions about these Terms of Service, please contact us:{"\n\n"}
             GiveBlack Support{"\n"}
-            Email: david.hughes@giveblackapp.com{"\n"}
+            Email: support@giveblackapp.com{"\n"}
             Phone: +1 (832) 425-4484{"\n\n"}
             We are here to help and will respond within 30 business days.
           </Text>
@@ -1121,8 +1133,8 @@ function SharePage() {
 function EditProfilePage() {
   const c = useThemeColors();
   const { userProfile, updateProfile } = useApp();
-  const { avatarUrl, session, fetchWithAuth, setAvatarUrl } = useAuth();
-  const [fullName, setFullName] = useState(String(userProfile.fullName ?? ""));
+  const { user, avatarUrl, session, fetchWithAuth, setAvatarUrl } = useAuth();
+  const [fullName, setFullName] = useState(String(userProfile.fullName || user?.name || ""));
   const [nickname, setNickname] = useState(String(userProfile.nickname ?? ""));
   const [phone, setPhone] = useState(String(userProfile.phone ?? ""));
   const [localAvatarUrl, setLocalAvatarUrl] = useState<string | null>(avatarUrl || null);
@@ -1860,7 +1872,7 @@ function HowToDonatePage() {
           id="refunds"
           title="Refunds"
           body={
-            "Donations are generally non-refundable once processed. In exceptional circumstances (like duplicate charges or processing errors), refunds may be requested by contacting support.\n\nIf you need help, contact david.hughes@giveblackapp.com."
+            "Donations are generally non-refundable once processed. In exceptional circumstances (like duplicate charges or processing errors), refunds may be requested by contacting support.\n\nIf you need help, contact support@giveblackapp.com."
           }
         />
       </View>
@@ -1876,7 +1888,7 @@ function HelpCenterPage() {
     { q: "How do I track my donations?", a: "Visit your Profile tab to see your complete donation history, including amounts, dates, and the organizations you've supported." },
     { q: "Can I set up recurring donations?", a: "Recurring donations will be available in a future update. Currently, all donations are one-time gifts." },
     { q: "How are charities verified?", a: "Every charity undergoes a thorough vetting process. Our team verifies their 501(c)(3) status, bank information, and organizational mission before they appear on the platform." },
-    { q: "How do I get a refund?", a: "Please contact support at david.hughes@giveblackapp.com within 48 hours of your donation. Refunds are processed on a case-by-case basis." },
+    { q: "How do I get a refund?", a: "Please contact support at support@giveblackapp.com within 48 hours of your donation. Refunds are processed on a case-by-case basis." },
   ];
 
   return (

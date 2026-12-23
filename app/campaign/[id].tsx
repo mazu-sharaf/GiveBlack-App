@@ -19,8 +19,12 @@ import Colors from "@/constants/colors";
 import { useThemeColors } from "@/context/ThemeContext";
 import OrgAvatar from "@/components/OrgAvatar";
 import { getApiUrl } from "@/lib/query-client";
+import { resolveImageUrl } from "@/lib/resolve-image-url";
+import { getCampaignShareUrl } from "@/lib/campaign-share-url";
 import { getCampaignImage } from "@/constants/images";
 import AppHeader from "@/components/AppHeader";
+import { AnimatedScreen } from "@/components/motion/AnimatedScreen";
+import { AnimatedEntrance } from "@/components/motion/AnimatedEntrance";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -28,12 +32,6 @@ interface CampaignDetail extends Campaign {
   gallery?: { id: string; image_url: string; caption?: string }[];
   orgDescription?: string;
   orgTier?: string;
-}
-
-function resolveImgUrl(base: string, url?: string | null): string | undefined {
-  if (!url) return undefined;
-  if (url.startsWith("http://") || url.startsWith("https://")) return url;
-  return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
 }
 
 export default function CampaignDetailScreen() {
@@ -67,7 +65,7 @@ export default function CampaignDetailScreen() {
           description: data.description,
           story: data.story,
           about: data.about,
-          mainImageUrl: resolveImgUrl(base, data.main_image_url),
+          mainImageUrl: resolveImageUrl(data.main_image_url),
           location: data.location,
           goal: Number(data.goal ?? 0),
           raised: Number(data.raised ?? 0),
@@ -75,13 +73,13 @@ export default function CampaignDetailScreen() {
           status: data.status,
           organizationId: data.organization_id,
           orgName: data.org_name,
-          orgImageUrl: resolveImgUrl(base, data.org_image_url),
+          orgImageUrl: resolveImageUrl(data.org_image_url),
           orgInitials: data.org_initials,
           orgImageColor: data.org_image_color,
           orgVerified: data.org_verified,
           categoryId: data.category_id,
           createdAt: data.created_at,
-          gallery: (data.gallery || []).map((g: any) => ({ ...g, image_url: resolveImgUrl(base, g.image_url) })),
+          gallery: (data.gallery || []).map((g: any) => ({ ...g, image_url: resolveImageUrl(g.image_url) })),
           orgDescription: data.org_description,
           orgTier: data.org_tier || "free",
         });
@@ -146,7 +144,7 @@ export default function CampaignDetailScreen() {
       <View style={[styles.notFound, { backgroundColor: c.background }]}>
         <Ionicons name="alert-circle-outline" size={48} color={c.textMuted} />
         <Text style={[styles.notFoundText, { color: c.textMuted }]}>Campaign not found</Text>
-        <Pressable onPress={() => router.back()} style={styles.backLink}>
+        <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)"))} style={styles.backLink}>
           <Text style={[styles.backLinkText, { color: c.green }]}>Go back</Text>
         </Pressable>
       </View>
@@ -156,13 +154,12 @@ export default function CampaignDetailScreen() {
   const pct = camp.goal > 0 ? Math.min((camp.raised / camp.goal) * 100, 100) : 0;
   const cat = categories.find((ct) => ct.id === camp.categoryId);
   const campIndex = campaigns.findIndex((cp) => cp.id === id);
+  const galleryImages = (campaign?.gallery ?? []).filter((img) => img.image_url?.trim());
 
   async function handleShare() {
     try {
-      // Public campaign page URL for sharing
-      const pubHost = process.env.EXPO_PUBLIC_DOMAIN || "giveblackapp.com";
-      // Use /link/* so universal links open the app; API provides store/web fallback.
-      const shareUrl = `https://${pubHost}/link/c/${camp!.id}`;
+      const rawSeller = Array.isArray(seller) ? seller[0] : seller;
+      const shareUrl = getCampaignShareUrl(camp!.id, rawSeller || undefined);
       if (Platform.OS === "web" && typeof navigator !== "undefined" && "share" in navigator) {
         try {
           await navigator.share({
@@ -176,7 +173,8 @@ export default function CampaignDetailScreen() {
         }
       }
       await Share.share({
-        message: `Support ${camp!.title} on GiveBlack! ${shareUrl}`,
+        // iOS appends `url` itself; including it in the message would show the link twice.
+        message: Platform.OS === "ios" ? `Support ${camp!.title} on GiveBlack!` : `Support ${camp!.title} on GiveBlack! ${shareUrl}`,
         url: shareUrl,
         title: camp!.title,
       });
@@ -190,8 +188,34 @@ export default function CampaignDetailScreen() {
     : getCampaignImage(campIndex >= 0 ? campIndex : 0);
 
   return (
+    <AnimatedScreen>
     <View style={[styles.container, { backgroundColor: c.background }]}>
-      <AppHeader showBack title="Campaign" showSearch={false} />
+      <AppHeader
+        showBack
+        title="Campaign"
+        showSearch={false}
+        showNotifications={false}
+        rightAction={
+          <View style={styles.headerActions}>
+            <Pressable style={[styles.headerActionBtn, { backgroundColor: c.cardBg }]} onPress={handleShare} accessibilityRole="button" accessibilityLabel="Share campaign" hitSlop={6}>
+              <Ionicons name="share-outline" size={20} color={c.text} />
+            </Pressable>
+            <Pressable
+              style={[styles.headerActionBtn, { backgroundColor: c.cardBg }]}
+              onPress={() => toggleFavorite(camp.id)}
+              accessibilityRole="button"
+              accessibilityLabel={isFavorite(camp.id) ? "Remove from favorites" : "Add to favorites"}
+              hitSlop={6}
+            >
+              <Ionicons
+                name={isFavorite(camp.id) ? "heart" : "heart-outline"}
+                size={20}
+                color={isFavorite(camp.id) ? c.green : c.text}
+              />
+            </Pressable>
+          </View>
+        }
+      />
       <ScrollView
         style={styles.scroll}
         showsVerticalScrollIndicator={false}
@@ -216,8 +240,8 @@ export default function CampaignDetailScreen() {
           >
             <OrgAvatar
               imageUrl={camp.orgImageUrl}
-              initials={camp.orgInitials}
-              imageColor={camp.orgImageColor}
+              initials={camp.orgInitials ?? ""}
+              imageColor={camp.orgImageColor ?? ""}
               size={28}
               fontSize={10}
             />
@@ -279,7 +303,7 @@ export default function CampaignDetailScreen() {
                     style={[
                       styles.donorAvatar,
                       { marginLeft: i > 0 ? -8 : 0 },
-                      { backgroundColor: ["#4CAF50", "#2196F3", "#FF9800", "#9C27B0"][i] },
+                      { backgroundColor: ["#1cbf72", "#2196F3", "#FF9800", "#9C27B0"][i] },
                       { borderColor: c.background },
                     ]}
                   >
@@ -287,7 +311,7 @@ export default function CampaignDetailScreen() {
                   </View>
                 ))}
               </View>
-              <Text style={[styles.donorCountText, { color: c.textMuted }]}>{camp.donorCount} people donated</Text>
+              <Text style={[styles.donorCountText, { color: c.textMuted }]}>{camp.donorCount} {camp.donorCount === 1 ? "person" : "people"} donated</Text>
             </View>
           )}
 
@@ -319,9 +343,9 @@ export default function CampaignDetailScreen() {
             </>
           )}
 
-          {campaign?.gallery && campaign.gallery.length > 0 && (
+          {galleryImages.length > 0 && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.galleryRow}>
-              {campaign.gallery.map((img) => (
+              {galleryImages.map((img) => (
                 <Image
                   key={img.id}
                   source={{ uri: img.image_url }}
@@ -334,19 +358,6 @@ export default function CampaignDetailScreen() {
                 />
               ))}
             </ScrollView>
-          )}
-
-          {!campaign?.gallery?.length && (
-            <View style={styles.storyImageWrap}>
-              <Image
-                source={getCampaignImage((campIndex + 1) % 6)}
-                style={styles.storyImage}
-                contentFit="cover"
-                cachePolicy="memory-disk"
-                transition={200}
-                placeholder={{ blurhash: "L6PZfSi_.AyE_3t7t7R**0o#DgR4" }}
-              />
-            </View>
           )}
 
           {camp.about && (
@@ -418,63 +429,24 @@ export default function CampaignDetailScreen() {
           </View>
         )}
       </View>
-
-      <View
-        style={[
-          styles.stickyBar,
-          {
-            paddingTop: insets.top + 8,
-            backgroundColor: "transparent",
-            pointerEvents: "box-none",
-          },
-        ]}
-      >
-        <Pressable style={styles.heroBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={20} color={Colors.primary} />
-        </Pressable>
-        <View style={styles.heroRight}>
-          <Pressable style={styles.heroBtn} onPress={handleShare}>
-            <Ionicons name="share-outline" size={20} color={Colors.primary} />
-          </Pressable>
-          <Pressable
-            style={styles.heroBtn}
-            onPress={() => toggleFavorite(camp.id)}
-          >
-            <Ionicons
-              name={isFavorite(camp.id) ? "heart" : "heart-outline"}
-              size={20}
-              color={isFavorite(camp.id) ? c.green : Colors.primary}
-            />
-          </Pressable>
-        </View>
-      </View>
     </View>
+    </AnimatedScreen>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
   scroll: { flex: 1 },
-  stickyBar: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 10,
-    flexDirection: "row",
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  headerActionBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingBottom: 12,
+    justifyContent: "center",
   },
   heroWrap: { width: SCREEN_WIDTH, height: 280, position: "relative" },
   heroImage: { width: "100%", height: "100%" },
-  heroBtn: {
-    width: 40, height: 40, borderRadius: 20,
-    backgroundColor: "rgba(255,255,255,0.9)",
-    alignItems: "center", justifyContent: "center",
-  },
-  heroRight: { flexDirection: "row", gap: 8 },
   body: { paddingHorizontal: 20, paddingTop: 20 },
   campaignTitle: { fontFamily: "SpaceGrotesk_700Bold", fontSize: 20, lineHeight: 28, marginBottom: 12 },
   orgRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 20 },
@@ -503,8 +475,6 @@ const styles = StyleSheet.create({
   tagText: { fontFamily: "SpaceGrotesk_500Medium", fontSize: 12 },
   sectionTitle: { fontFamily: "SpaceGrotesk_600SemiBold", fontSize: 18, marginBottom: 12 },
   storyText: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 14, lineHeight: 22, marginBottom: 20 },
-  storyImageWrap: { borderRadius: 14, overflow: "hidden", marginBottom: 24, height: 180 },
-  storyImage: { width: "100%", height: "100%" },
   galleryRow: { marginBottom: 24 },
   galleryImage: { width: 240, height: 160, borderRadius: 14, marginRight: 12 },
   aboutStatsRow: { flexDirection: "row", gap: 12, marginBottom: 20 },

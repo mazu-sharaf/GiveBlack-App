@@ -7,6 +7,34 @@ interface SendEmailInput {
   html: string;
   tags?: string[];
   bcc?: Array<{ email: string; name?: string }>;
+  replyTo?: string;
+}
+
+/** Plain-text alternative for clients that block HTML; also helps deliverability. */
+export function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(head|style|script)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<div style="display:none[\s\S]*?<\/div>/gi, "")
+    .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+      const label = inner.replace(/<[^>]+>/g, "").trim();
+      const target = href.replace(/^mailto:/i, "");
+      if (!label) return "";
+      return label === target || target.replace(/^https?:\/\//, "") === label ? target : `${label}: ${target}`;
+    })
+    .replace(/<li\b[^>]*>/gi, "\n- ")
+    .replace(/<br\s*\/?>|<\/(p|div|h[1-6]|tr|ul|ol|table)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&middot;/g, "|")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function sesFromEmail(): string {
@@ -51,6 +79,7 @@ export async function sendSesEmail(input: SendEmailInput): Promise<void> {
 
   const fromName = env.SES_FROM_NAME?.trim();
   const from = fromName ? `${fromName} <${fromEmail}>` : fromEmail;
+  const replyTo = (input.replyTo || env.SES_REPLY_TO || fromEmail).trim();
 
   const command = new SendEmailCommand({
     FromEmailAddress: from,
@@ -58,10 +87,14 @@ export async function sendSesEmail(input: SendEmailInput): Promise<void> {
       ToAddresses: [input.to],
       BccAddresses: input.bcc?.map((r) => r.email).filter(Boolean),
     },
+    ReplyToAddresses: replyTo ? [replyTo] : undefined,
     Content: {
       Simple: {
         Subject: { Data: input.subject, Charset: "UTF-8" },
-        Body: { Html: { Data: input.html, Charset: "UTF-8" } },
+        Body: {
+          Html: { Data: input.html, Charset: "UTF-8" },
+          Text: { Data: htmlToPlainText(input.html), Charset: "UTF-8" },
+        },
       },
     },
     ...(env.SES_CONFIGURATION_SET?.trim()

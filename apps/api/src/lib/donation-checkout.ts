@@ -95,6 +95,8 @@ export type DonationInsertRow = {
   prepared: PreparedDonationCheckout;
   reinvestOptIn: boolean;
   endowmentOptIn: boolean;
+  /** Hides donor identity from organizations and public views. */
+  isAnonymous?: boolean;
 };
 
 /** Column order for insert into donations (extended financial fields). */
@@ -105,9 +107,9 @@ export function donationInsertSql(opts?: { onConflictDoNothing?: boolean }): str
     reinvest_amount, partner_reinvest_amount, general_reinvest_amount,
     endowment_opt_in, endowment_pct, endowment_amount, partner_endowment_amount, general_endowment_amount,
     fund_code_org_id, platform_fee_amount, net_amount_cents,
-    fund_slice_net_cents, fund_slice_transfer_status, participant_id
+    fund_slice_net_cents, fund_slice_transfer_status, participant_id, is_anonymous
   ) values (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26
   )`;
   if (opts?.onConflictDoNothing) {
     return `${base} on conflict (stripe_payment_intent_id) do nothing`;
@@ -146,6 +148,7 @@ export function donationInsertValues(row: DonationInsertRow, reinvestPct: number
     slices.fund_slice_net_cents > 0 ? slices.fund_slice_net_cents : null,
     fundSliceStatus,
     participantId,
+    row.isAnonymous ?? false,
   ];
 }
 
@@ -202,5 +205,6 @@ export function donationInsertFromMetadata(
     fundSliceCents > 0 ? fundSliceCents : null,
     fundSliceStatus,
     participantId,
+    md.isAnonymous === "true",
   ];
 }

@@ -14,28 +14,28 @@
     --card-foreground: 150 25% 96%;
     --popover: 156 36% 11%;
     --popover-foreground: 150 22% 92%;
-    --primary: 152 55% 42%;
+    --primary: 152 74% 43%;
     --primary-foreground: 0 0% 100%;
     --secondary: 156 28% 18%;
     --secondary-foreground: 150 20% 92%;
     --muted: 156 26% 16%;
     --muted-foreground: 150 12% 72%;
-    --accent: 88 45% 48%;
+    --accent: 152 74% 43%;
     --accent-foreground: 156 40% 8%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
     --border: 156 22% 26%;
     --input: 156 24% 20%;
-    --ring: 152 55% 46%;
+    --ring: 152 74% 46%;
     --radius: 0.75rem;
     --sidebar-background: 158 40% 10%;
     --sidebar-foreground: 150 22% 90%;
-    --sidebar-primary: 152 55% 44%;
+    --sidebar-primary: 152 74% 43%;
     --sidebar-primary-foreground: 0 0% 100%;
     --sidebar-accent: 156 30% 15%;
     --sidebar-accent-foreground: 0 0% 100%;
     --sidebar-border: 156 22% 22%;
-    --sidebar-ring: 152 55% 46%;
+    --sidebar-ring: 152 74% 46%;
   }
 }
 
@@ -57,8 +57,8 @@
     min-height: 100%;
     background-color: hsl(var(--background));
     background-image:
-      radial-gradient(ellipse 120% 70% at 50% -15%, hsl(152 45% 22% / 0.35), transparent 55%),
-      radial-gradient(ellipse 90% 55% at 100% 0%, hsl(145 40% 18% / 0.25), transparent 50%),
+      radial-gradient(ellipse 120% 70% at 50% -15%, hsl(124 45% 22% / 0.35), transparent 55%),
+      radial-gradient(ellipse 90% 55% at 100% 0%, hsl(124 40% 18% / 0.25), transparent 50%),
       linear-gradient(180deg, hsl(var(--background)) 0%, hsl(158 38% 8%) 100%);
     background-attachment: fixed;
   }
@@ -88,15 +88,15 @@
   .gb-admin-shell-bg {
     background-color: transparent;
     background-image:
-      radial-gradient(ellipse 100% 55% at 70% 0%, hsl(152 50% 24% / 0.18), transparent 52%),
-      radial-gradient(ellipse 70% 45% at 0% 100%, hsl(145 45% 18% / 0.14), transparent 48%);
+      radial-gradient(ellipse 100% 55% at 70% 0%, hsl(124 45% 24% / 0.18), transparent 52%),
+      radial-gradient(ellipse 70% 45% at 0% 100%, hsl(124 45% 18% / 0.14), transparent 48%);
     background-attachment: fixed;
   }
 
   /* Themed scrollbars (main + sidebar): avoids default light track between panes */
   .gb-admin-scrollable {
     scrollbar-width: thin;
-    scrollbar-color: hsl(152 40% 32%) hsl(158 35% 8%);
+    scrollbar-color: hsl(124 45% 32%) hsl(158 35% 8%);
   }
   .gb-admin-scrollable::-webkit-scrollbar {
     width: 10px;
@@ -107,12 +107,12 @@
     border-radius: 6px;
   }
   .gb-admin-scrollable::-webkit-scrollbar-thumb {
-    background: linear-gradient(180deg, hsl(152 42% 36%), hsl(152 38% 28%));
+    background: linear-gradient(180deg, hsl(124 45% 36%), hsl(124 45% 28%));
     border-radius: 6px;
     border: 2px solid hsl(158 35% 8%);
   }
   .gb-admin-scrollable::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(180deg, hsl(152 48% 42%), hsl(152 42% 34%));
+    background: linear-gradient(180deg, hsl(124 45% 42%), hsl(124 45% 34%));
   }
   .gb-admin-scrollable::-webkit-scrollbar-corner {
     background: hsl(158 35% 8%);

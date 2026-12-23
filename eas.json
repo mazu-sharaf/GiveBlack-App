@@ -9,15 +9,33 @@
       "distribution": "internal"
     },
     "preview": {
-      "distribution": "internal"
-    },
-    "production": {
+      "distribution": "internal",
       "env": {
+        "NODE_ENV": "development",
+        "NPM_CONFIG_PRODUCTION": "false",
+        "NPM_CONFIG_LEGACY_PEER_DEPS": "true",
         "EXPO_PUBLIC_DOMAIN": "giveblackapp.com",
         "EXPO_PUBLIC_API_URL": "https://giveblackapp.com/app",
         "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "686496134866-k5a914jeu1b3si5gl4ratimoaphll6f3.apps.googleusercontent.com",
         "EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME": "com.googleusercontent.apps.686496134866-k5a914jeu1b3si5gl4ratimoaphll6f3",
-        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "686496134866-ffpjjko0fr870aomrnvmqp881if51i2h.apps.googleusercontent.com"
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "686496134866-if1j61bk9t8qqjvthdte6jg10vceeovg.apps.googleusercontent.com",
+        "EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY": "pk_live_lEPHVD4WYM3jJGbUlBlmGOvw00vcT7VqD5"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "env": {
+        "NODE_ENV": "development",
+        "NPM_CONFIG_PRODUCTION": "false",
+        "NPM_CONFIG_LEGACY_PEER_DEPS": "true",
+        "EXPO_PUBLIC_DOMAIN": "giveblackapp.com",
+        "EXPO_PUBLIC_API_URL": "https://giveblackapp.com/app",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "686496134866-k5a914jeu1b3si5gl4ratimoaphll6f3.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME": "com.googleusercontent.apps.686496134866-k5a914jeu1b3si5gl4ratimoaphll6f3",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "686496134866-if1j61bk9t8qqjvthdte6jg10vceeovg.apps.googleusercontent.com",
+        "EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY": "pk_live_lEPHVD4WYM3jJGbUlBlmGOvw00vcT7VqD5"
       },
       "android": {
         "buildType": "app-bundle"

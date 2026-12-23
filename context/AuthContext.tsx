@@ -80,6 +80,7 @@ interface AuthContextValue {
     name: string;
     email: string;
     password: string;
+    contact_phone: string;
     bank_name?: string;
     account_holder_name?: string;
     routing_number?: string;
@@ -100,6 +101,7 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 const TOKEN_KEY = "@gb_access_token";
 const REFRESH_TOKEN_KEY = "@gb_refresh_token";
 const USER_KEY = "@gb_user";
+const PUSH_TOKEN_KEY = "@gb_push_token";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   /** Prevents parallel refresh calls (e.g. Promise.all) from racing and invalidating the refresh token. */
@@ -177,7 +179,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       try {
         const { registerPushTokenWithAuth } = await import("@/lib/notifications");
-        if (!cancelled) await registerPushTokenWithAuth(session.accessToken);
+        if (cancelled) return;
+        const pushToken = await registerPushTokenWithAuth(session.accessToken);
+        if (pushToken) await AsyncStorage.setItem(PUSH_TOKEN_KEY, pushToken);
       } catch {
         // non-fatal
       }
@@ -269,8 +273,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return {};
     }
 
-    const data = await response.json();
-    
+    // Gateways can return HTML on outages; never surface a raw JSON parse error.
+    const data = await response.json().catch(() => null);
+    if (data == null) {
+      throw new Error("The server is temporarily unavailable. Please try again in a moment.");
+    }
+
     if (!response.ok) {
       throw new Error(data.error || `Request failed with status ${response.status}`);
     }
@@ -349,7 +357,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setUser(userProfile);
           setAvatarUrl(data.user.avatar_url || null);
           // donation summary: useEffect runs refreshDonationSummary when session + donor user are set
-          console.log("✅ Login successful for:", userProfile.email);
           return { success: true };
         }
 
@@ -678,6 +685,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     name: string;
     email: string;
     password: string;
+    contact_phone: string;
     bank_name?: string;
     account_holder_name?: string;
     routing_number?: string;
@@ -703,6 +711,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           password: data.password,
           charityName: data.charityName,
           category: data.category,
+          contact_phone: data.contact_phone.trim(),
           ...(data.categoryId ? { categoryId: data.categoryId } : {}),
           description: data.description,
           url: data.url,
@@ -855,7 +864,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const refreshToken = session?.refreshToken;
       if (refreshToken && !isGuest) {
         try {
-          await apiCall("/api/auth/logout", "POST", { refreshToken });
+          const pushToken = await AsyncStorage.getItem(PUSH_TOKEN_KEY);
+          await apiCall("/api/auth/logout", "POST", { refreshToken, ...(pushToken ? { pushToken } : {}) });
           console.log("✅ Backend session invalidated");
         } catch (e) {
           console.log("⚠️ Backend logout failed (continuing local logout):", e);
@@ -863,7 +873,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       
       // Clear all stored data
-      await AsyncStorage.multiRemove([TOKEN_KEY, REFRESH_TOKEN_KEY, USER_KEY]);
+      await AsyncStorage.multiRemove([TOKEN_KEY, REFRESH_TOKEN_KEY, USER_KEY, PUSH_TOKEN_KEY]);
       console.log("✅ Local storage cleared");
     } catch (e) {
       console.log("❌ Logout error:", e);
@@ -872,6 +882,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setSession(null);
     setIsGuest(false);
+    setAvatarUrl(null);
+    setNeedsDisplayName(false);
     setDonationSummary(null);
     setPendingDonationCount(0);
     console.log("✅ Logout complete");

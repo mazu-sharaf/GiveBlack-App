@@ -32,7 +32,7 @@ export default function DonorDetailPage() {
       const decodedEmail = decodeURIComponent(email);
       try {
         const [donRes, profRes] = await Promise.all([
-          fetchDonations({ search: decodedEmail, limit: 200 }),
+          fetchDonations({ search: decodedEmail, limit: 200, status: "succeeded" }),
           dbQuerySingle<UserProfile>("profiles", {
             filters: [{ column: "email", op: "eq", value: decodedEmail }],
           }).catch(() => ({ data: null })),

@@ -23,12 +23,14 @@ import { donorsRoutes } from "./routes/donors.js";
 import { notificationRoutes } from "./routes/notifications.js";
 import { parseChannels, filterAllowedChannels, registerClient } from "./realtime/hub.js";
 import { adminCompatRoutes } from "./routes/admin-compat.js";
+import { demoRankRoutes } from "./routes/demo-rank.js";
 import { receiptPdfRoutes } from "./routes/receipt-pdf.js";
 import { orgCampaignRoutes } from "./routes/org-campaigns.js";
 import { orgConnectRoutes } from "./routes/org-connect.js";
 import { adminFundReleaseRoutes } from "./routes/admin-fund-release.js";
 import { uploadRoutes } from "./routes/upload.js";
 import { campaignPageRoutes } from "./routes/campaign-page.js";
+import { mobileAppRoutes } from "./routes/mobile-app.js";
 import { orgVolunteerRoutes } from "./routes/org-volunteers.js";
 
 declare module "fastify" {
@@ -54,7 +56,6 @@ export function buildServer() {
 
   // Universal Links / App Links verification files
   app.get("/.well-known/apple-app-site-association", async (_request, reply) => {
-    // iOS Team ID + bundle id
     const appID = "W5NB3UT9SS.com.giveblack.app";
     reply.type("application/json");
     return {
@@ -62,8 +63,15 @@ export function buildServer() {
         apps: [],
         details: [
           {
-            appID,
-            paths: ["/link/*"],
+            appIDs: [appID],
+            components: [
+              { "/": "/c/*/web", exclude: true },
+              { "/": "/c/*/web/*", exclude: true },
+              { "/": "/c/*/thank-you", exclude: true },
+              { "/": "/c/*/thank-you/*", exclude: true },
+              { "/": "/link/*" },
+              { "/": "/c/*" },
+            ],
           },
         ],
       },
@@ -71,7 +79,7 @@ export function buildServer() {
   });
 
   app.get("/.well-known/assetlinks.json", async (_request, reply) => {
-    const pkg = "com.giveblack";
+    const pkg = "com.giveblack.app";
     const raw = (env.ANDROID_APP_LINK_SHA256_FINGERPRINTS || "").trim();
     const fps = raw
       ? raw
@@ -113,6 +121,8 @@ export function buildServer() {
             },
           },
     crossOriginEmbedderPolicy: false,
+    /** Allow email clients (Apple Mail, Gmail proxies) to fetch /assets/* images. */
+    crossOriginResourcePolicy: { policy: "cross-origin" },
   });
   app.register(websocket);
   app.register(multipart, { limits: { fileSize: 8 * 1024 * 1024 } });
@@ -258,6 +268,7 @@ export function buildServer() {
   app.register(orgConnectRoutes);
   app.register(uploadRoutes);
   app.register(campaignPageRoutes);
+  app.register(mobileAppRoutes);
 
   const vpsBackendUrl = process.env.VPS_BACKEND_URL;
   if (vpsBackendUrl) {
@@ -295,6 +306,7 @@ export function buildServer() {
     app.register(donorsRoutes);
     app.register(notificationRoutes);
     app.register(adminCompatRoutes);
+    app.register(demoRankRoutes);
     app.register(adminFundReleaseRoutes);
     app.register(receiptPdfRoutes);
   }

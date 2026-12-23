@@ -31,8 +31,8 @@ interface Subscription {
 }
 
 const TIER_PRICES: Record<string, number> = {
-  growth: 29,
-  institutional: 99,
+  growth: 99,
+  institutional: 249,
 };
 
 const statusColors: Record<string, string> = {

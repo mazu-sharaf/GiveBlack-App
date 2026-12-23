@@ -1,18 +1,21 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { fetchDonations, reconcilePendingDonationsWithStripe } from "@/lib/api";
+import { fetchDonations, reconcilePendingDonationsWithStripe, bulkDeleteDonations } from "@/lib/api";
 import { getCurrentRole } from "@/lib/admin-auth";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { Search, Heart, Download, DollarSign } from "lucide-react";
+import { Search, Heart, Download, DollarSign, Trash2, Trophy } from "lucide-react";
 import { format } from "date-fns";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import DemoRankSection from "./DemoRankSection";
 
 const STATUS_COLORS: Record<string, string> = {
   succeeded: "bg-primary/20 text-primary border-primary/30",
@@ -25,21 +28,23 @@ export default function DonationsPage() {
   const [donations, setDonations] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [feeDetail, setFeeDetail] = useState<Record<string, unknown> | null>(null);
   const [total, setTotal] = useState(0);
   const [reconciling, setReconciling] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState("");
   const role = getCurrentRole();
   const canReconcileStripe = ["admin", "super_admin", "manager"].includes(role);
+  const canDeleteDonations = role === "admin" || role === "super_admin";
 
   const load = async () => {
     setLoading(true);
     try {
-      const params: Record<string, string> = {};
+      const params: Record<string, string> = { status: "succeeded" };
       if (search) params.search = search;
-      if (statusFilter !== "all") params.status = statusFilter;
       if (dateFrom) params.date_from = dateFrom;
       if (dateTo) params.date_to = dateTo;
       const res = await fetchDonations(params);
@@ -52,7 +57,7 @@ export default function DonationsPage() {
     }
   };
 
-  useEffect(() => { load(); }, [statusFilter]);
+  useEffect(() => { load(); }, []);
 
   const handleSearch = (e: React.FormEvent) => { e.preventDefault(); load(); };
 
@@ -84,6 +89,59 @@ export default function DonationsPage() {
     }
   };
 
+  const pageIds = donations.map((d) => String(d.id));
+  const selectedCount = selected.size;
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+  const somePageSelected = pageIds.some((id) => selected.has(id));
+  const toggleRowSelect = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const togglePageSelect = () =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) pageIds.forEach((id) => next.delete(id));
+      else pageIds.forEach((id) => next.add(id));
+      return next;
+    });
+
+  const bulkDeleteSelected = async () => {
+    if (!canDeleteDonations || selected.size === 0) return;
+    setBulkDeleting(true);
+    const ids = Array.from(selected);
+    try {
+      const res = await bulkDeleteDonations(ids);
+      const deletedSet = new Set(res.deletedIds || []);
+      if (deletedSet.size) {
+        setDonations((prev) => prev.filter((d) => !deletedSet.has(String(d.id))));
+        setTotal((prev) => Math.max(0, prev - deletedSet.size));
+      }
+      const failedIds = new Set([
+        ...(res.skipped || []).map((s) => s.id),
+        ...(res.notFound || []),
+      ]);
+      setSelected(failedIds);
+
+      if (res.deleted > 0 && (res.skipped?.length || 0) === 0 && (res.notFound?.length || 0) === 0) {
+        toast.success(`Deleted ${res.deleted} donation${res.deleted === 1 ? "" : "s"}`);
+      } else if (res.deleted > 0) {
+        const firstSkip = res.skipped?.[0]?.reason;
+        toast.warning(
+          `Deleted ${res.deleted}. Skipped ${res.skipped?.length || 0}. Not found ${res.notFound?.length || 0}.${firstSkip ? ` ${firstSkip}` : ""}`,
+        );
+      } else {
+        toast.error(res.skipped?.[0]?.reason || "No donations were deleted");
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Delete failed");
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   const totalAmount = donations.reduce((s, d) => s + Number(d.amount || 0), 0);
   const totalFees = donations.reduce((s, d) => s + Number(d.platform_fee || 0), 0);
 
@@ -101,13 +159,32 @@ export default function DonationsPage() {
     URL.revokeObjectURL(url);
   };
 
+  const canEditDemoRank = role === "admin" || role === "super_admin";
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold flex items-center gap-2"><Heart className="h-6 w-6" /> Donations</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            {total} donations -- Total: ${totalAmount.toLocaleString()} -- Fees: ${totalFees.toLocaleString()}
+            Real Stripe gifts and a separate demo rank manager for the My Impact leaderboard.
+          </p>
+        </div>
+      </div>
+
+      <Tabs defaultValue="real">
+        <TabsList>
+          <TabsTrigger value="real">Real donations</TabsTrigger>
+          <TabsTrigger value="demo-rank" className="gap-1.5">
+            <Trophy className="h-4 w-4" /> Demo rank
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="real" className="space-y-6 mt-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <p className="text-sm text-muted-foreground">
+            {total} succeeded donation{total === 1 ? "" : "s"} -- Total: ${totalAmount.toLocaleString()} -- Fees: ${totalFees.toLocaleString()}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -125,22 +202,13 @@ export default function DonationsPage() {
       <Card>
         <CardContent className="pt-6 space-y-3">
           <div className="flex flex-col sm:flex-row gap-3">
-            <form onSubmit={handleSearch} className="flex-1 flex gap-2">
+            <form onSubmit={handleSearch} className="flex gap-2">
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input placeholder="Search by donor, email, or organization..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
               </div>
               <Button type="submit" variant="secondary">Search</Button>
             </form>
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-[140px]"><SelectValue placeholder="All Status" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Status</SelectItem>
-                <SelectItem value="succeeded">Succeeded</SelectItem>
-                <SelectItem value="pending">Pending</SelectItem>
-                <SelectItem value="failed">Failed</SelectItem>
-              </SelectContent>
-            </Select>
           </div>
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="flex items-center gap-2 flex-1">
@@ -165,6 +233,15 @@ export default function DonationsPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
+                    {canDeleteDonations && (
+                      <TableHead className="w-10">
+                        <Checkbox
+                          checked={allPageSelected ? true : somePageSelected && !allPageSelected ? "indeterminate" : false}
+                          onCheckedChange={() => togglePageSelect()}
+                          aria-label="Select all on this page"
+                        />
+                      </TableHead>
+                    )}
                     <TableHead>Donor</TableHead>
                     <TableHead>Organization</TableHead>
                     <TableHead className="text-right">Amount</TableHead>
@@ -178,6 +255,15 @@ export default function DonationsPage() {
                 <TableBody>
                   {donations.map((d) => (
                     <TableRow key={String(d.id)} className="cursor-pointer hover:bg-muted/50" onClick={() => d.user_email && navigate(`/donors/${encodeURIComponent(String(d.user_email))}`)}>
+                      {canDeleteDonations && (
+                        <TableCell onClick={(e) => e.stopPropagation()}>
+                          <Checkbox
+                            checked={selected.has(String(d.id))}
+                            onCheckedChange={() => toggleRowSelect(String(d.id))}
+                            aria-label={`Select donation ${String(d.id)}`}
+                          />
+                        </TableCell>
+                      )}
                       <TableCell>
                         <div className="min-w-0">
                           <p className="font-medium truncate">
@@ -212,7 +298,7 @@ export default function DonationsPage() {
                     </TableRow>
                   ))}
                   {donations.length === 0 && (
-                    <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">No donations found</TableCell></TableRow>
+                    <TableRow><TableCell colSpan={canDeleteDonations ? 9 : 8} className="text-center py-8 text-muted-foreground">No donations found</TableCell></TableRow>
                   )}
                 </TableBody>
               </Table>
@@ -220,6 +306,62 @@ export default function DonationsPage() {
           )}
         </CardContent>
       </Card>
+
+      {canDeleteDonations && selectedCount > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2">
+          <span className="text-sm text-muted-foreground">
+            <strong className="text-foreground">{selectedCount}</strong> selected
+          </span>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setSelected(new Set())} disabled={bulkDeleting}>
+              Clear selection
+            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button type="button" variant="destructive" size="sm" disabled={bulkDeleting}>
+                  <Trash2 className="h-4 w-4 mr-1" /> Delete selected
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete selected donations?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Pending and failed donations will be removed permanently. Succeeded donations are skipped. Type <strong>DELETE</strong> to confirm.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <div className="pt-2">
+                  <Input
+                    value={bulkDeleteConfirm}
+                    onChange={(e) => setBulkDeleteConfirm(e.target.value)}
+                    placeholder='Type "DELETE"'
+                    autoComplete="off"
+                  />
+                </div>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    className="bg-destructive text-destructive-foreground"
+                    disabled={bulkDeleteConfirm.trim().toUpperCase() !== "DELETE"}
+                    onClick={() => {
+                      setBulkDeleteConfirm("");
+                      void bulkDeleteSelected();
+                    }}
+                  >
+                    Delete
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+        </div>
+      )}
+
+        </TabsContent>
+
+        <TabsContent value="demo-rank" className="mt-4">
+          <DemoRankSection canEdit={canEditDemoRank} />
+        </TabsContent>
+      </Tabs>
 
       <Dialog open={!!feeDetail} onOpenChange={() => setFeeDetail(null)}>
         <DialogContent className="max-w-sm">

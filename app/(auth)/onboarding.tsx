@@ -16,7 +16,8 @@ import { useSafeInsets } from "@/lib/safe-area";
 import Animated, { FadeIn, FadeInUp } from "react-native-reanimated";
 import Colors from "@/constants/colors";
 
-import { logoWhite, onboardingSlides } from "@/constants/images";
+import { onboardingSlides } from "@/constants/images";
+import { OnboardingLogo } from "@/components/OnboardingLogo";
 
 import { markOnboardingComplete } from "@/lib/onboarding-storage";
 import { resetNavigationStackThenReplace } from "@/lib/auth-navigation";
@@ -131,7 +132,7 @@ export default function OnboardingScreen() {
       <View style={[styles.header, { paddingTop: topPad + 8 }]}>
         <View style={{ width: 50 }} />
         <Animated.View entering={FadeIn.duration(600)}>
-          <Image source={logoWhite} style={styles.headerLogo} contentFit="contain" cachePolicy="memory-disk" />
+          <OnboardingLogo />
         </Animated.View>
         <Pressable onPress={skip} testID="onboarding-skip" style={styles.skipBtn}>
           <Text style={styles.skipText}>Skip</Text>
@@ -202,10 +203,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 10,
     zIndex: 10,
-  },
-  headerLogo: {
-    width: 120,
-    height: 28,
   },
   skipBtn: {
     width: 50,

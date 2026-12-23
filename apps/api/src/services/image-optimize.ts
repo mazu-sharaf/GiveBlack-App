@@ -7,6 +7,8 @@ export type OptimizeUploadOptions = {
   jpegQuality?: number;
   /** Background for flattening transparency. */
   background?: { r: number; g: number; b: number };
+  /** Soft target for encoded JPEG size; quality steps down if exceeded. */
+  targetMaxBytes?: number;
 };
 
 export type OptimizedImage = {
@@ -22,32 +24,45 @@ export async function optimizeUploadImage(input: Buffer, opts: OptimizeUploadOpt
   const maxSidePx = opts.maxSidePx ?? 1600;
   const jpegQuality = opts.jpegQuality ?? 86;
   const background = opts.background ?? { r: 255, g: 255, b: 255 };
+  const targetMaxBytes = opts.targetMaxBytes ?? 1_200_000;
+  const minQuality = 78;
 
-  // rotate(): auto-orient using EXIF
-  // resize(): only shrink large images; never enlarge
-  // flatten(): remove alpha to encode JPEG safely (white background)
-  const pipeline = sharp(input, { failOnError: false })
-    .rotate()
-    .resize({
-      width: maxSidePx,
-      height: maxSidePx,
-      fit: "inside",
-      withoutEnlargement: true,
-    })
-    .flatten({ background })
-    .jpeg({ quality: jpegQuality, mozjpeg: true });
+  async function encode(quality: number): Promise<OptimizedImage> {
+    const buffer = await sharp(input, { failOnError: false })
+      .rotate()
+      .resize({
+        width: maxSidePx,
+        height: maxSidePx,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .flatten({ background })
+      .jpeg({
+        quality,
+        mozjpeg: true,
+        progressive: true,
+        chromaSubsampling: quality >= 85 ? "4:4:4" : "4:2:0",
+      })
+      .toBuffer();
 
-  // Run the pipeline once; then read metadata from the output to report actual dimensions.
-  const buffer = await pipeline.toBuffer();
-  const outMeta = await sharp(buffer).metadata();
+    const outMeta = await sharp(buffer).metadata();
+    return {
+      buffer,
+      ext: ".jpg",
+      contentType: "image/jpeg",
+      width: outMeta.width ?? 0,
+      height: outMeta.height ?? 0,
+      bytes: buffer.length,
+    };
+  }
 
-  return {
-    buffer,
-    ext: ".jpg",
-    contentType: "image/jpeg",
-    width: outMeta.width ?? 0,
-    height: outMeta.height ?? 0,
-    bytes: buffer.length,
-  };
+  let quality = jpegQuality;
+  let result = await encode(quality);
+  while (result.bytes > targetMaxBytes && quality > minQuality) {
+    quality -= 5;
+    result = await encode(quality);
+  }
+
+  return result;
 }
 

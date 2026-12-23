@@ -17,6 +17,8 @@ import Colors from "@/constants/colors";
 import { useThemeColors } from "@/context/ThemeContext";
 import { useApp } from "@/context/AppContext";
 import AppHeader from "@/components/AppHeader";
+import { AnimatedScreen } from "@/components/motion/AnimatedScreen";
+import { AnimatedEntrance } from "@/components/motion/AnimatedEntrance";
 
 import { getCampaignImage, campaignImages } from "@/constants/images";
 
@@ -93,6 +95,7 @@ export default function AllCampaignsScreen() {
   const sortBorderColor = c.border;
 
   return (
+    <AnimatedScreen>
     <View style={[styles.container, { backgroundColor: c.background }]}>
       <AppHeader showBack title={onlyFeatured ? "Featured Campaigns" : "All Campaigns"} showSearch={false} />
       <View style={styles.searchRow}>
@@ -131,12 +134,12 @@ export default function AllCampaignsScreen() {
           { paddingBottom: bottomPad + 30 },
         ]}
       >
-        {filtered.map((camp) => {
+        {filtered.map((camp, listIndex) => {
           const pct = camp.goal > 0 ? Math.min((camp.raised / camp.goal) * 100, 100) : 0;
           const originalIndex = campIndexMap.get(camp.id) ?? 0;
           return (
+            <AnimatedEntrance key={camp.id} index={listIndex}>
             <Pressable
-              key={camp.id}
               style={[styles.card, { backgroundColor: c.cardBg }]}
               onPress={() =>
                 router.push({
@@ -204,6 +207,7 @@ export default function AllCampaignsScreen() {
                 </View>
               </View>
             </Pressable>
+            </AnimatedEntrance>
           );
         })}
 
@@ -270,6 +274,7 @@ export default function AllCampaignsScreen() {
         </Pressable>
       </Modal>
     </View>
+    </AnimatedScreen>
   );
 }
 

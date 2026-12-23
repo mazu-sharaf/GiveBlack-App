@@ -108,3 +108,45 @@ EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 CREATE INDEX IF NOT EXISTS donations_participant_id_idx ON donations (participant_id);
 CREATE INDEX IF NOT EXISTS donations_fund_code_org_id_idx ON donations (fund_code_org_id);
+
+-- Leaderboard demo rank entries (separate from real Stripe donations)
+CREATE TABLE IF NOT EXISTS demo_rank_donations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount numeric(12,2) NOT NULL CHECK (amount >= 0),
+  donation_count int NOT NULL DEFAULT 1 CHECK (donation_count >= 0),
+  note text NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS demo_rank_donations_user_id_idx ON demo_rank_donations (user_id);
+CREATE INDEX IF NOT EXISTS demo_rank_donations_updated_at_idx ON demo_rank_donations (updated_at DESC);
+
+-- Move legacy demo-pi rows out of donations (they must not affect org totals)
+INSERT INTO demo_rank_donations (user_id, amount, donation_count, note, created_at, updated_at)
+SELECT d.user_id, d.amount, 1, 'Migrated from legacy demo donation', d.created_at, d.created_at
+FROM donations d
+WHERE d.stripe_payment_intent_id LIKE 'demo-pi-%'
+  AND d.status = 'succeeded'
+  AND d.user_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM demo_rank_donations dr
+    WHERE dr.user_id = d.user_id
+      AND dr.note = 'Migrated from legacy demo donation'
+      AND dr.amount = d.amount
+      AND dr.created_at = d.created_at
+  );
+
+DELETE FROM donations WHERE stripe_payment_intent_id LIKE 'demo-pi-%';
+
+-- Rebuild donor_stats from real succeeded donations only
+DELETE FROM donor_stats;
+INSERT INTO donor_stats (user_id, total_amount_cents, donation_count, first_donation_at, last_donation_at)
+SELECT user_id,
+       coalesce(sum(floor(amount * 100)), 0)::bigint,
+       count(*)::int,
+       min(created_at),
+       max(created_at)
+FROM donations
+WHERE status = 'succeeded' AND user_id IS NOT NULL
+GROUP BY user_id;

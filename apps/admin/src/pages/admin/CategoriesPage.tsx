@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { Grid3X3, Plus, Pencil, Trash2, ImagePlus, X } from "lucide-react";
 
 /** Default for icon circle bg, border, and letter: new categories and admin previews. */
-const DEFAULT_CATEGORY_THEME = "#059669";
+const DEFAULT_CATEGORY_THEME = "#1cbf72";
 
 interface CategoryItem {
   id: string;

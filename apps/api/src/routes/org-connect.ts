@@ -12,6 +12,12 @@ function publicWebOrigin(): string {
   return `https://${process.env.EXPO_PUBLIC_DOMAIN || "giveblackapp.com"}`;
 }
 
+function orgPortalUrl(): string {
+  const fromEnv = (process.env.ORG_PORTAL_URL || "").trim().replace(/\/$/, "");
+  if (fromEnv) return fromEnv;
+  return "https://org.giveblackapp.com";
+}
+
 function appDeepLinkUrl(input: { state: "refresh" | "complete" }): string {
   // Matches app.json -> expo.scheme = "giveblack"
   return `giveblack://org-stripe?state=${encodeURIComponent(input.state)}`;
@@ -23,31 +29,40 @@ export const orgConnectRoutes: FastifyPluginAsync = async (app) => {
     const q = request.query as { state?: string };
     const state = q.state === "refresh" ? "refresh" : "complete";
     const deepLink = appDeepLinkUrl({ state });
+    const webReturn = `${orgPortalUrl()}/settings?stripe=${encodeURIComponent(state)}`;
     const html = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Returning to GiveBlack…</title>
+  <title>Returning to GiveBlack</title>
   <style>
     body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#0d0d0d;color:#fff;margin:0;padding:32px}
     .card{max-width:520px;margin:0 auto;background:#111;border:1px solid #222;border-radius:16px;padding:22px}
     a{color:#34d399;text-decoration:none;font-weight:600}
     .muted{color:#b3b3b3;font-size:14px;line-height:1.6}
+    .btn{display:inline-block;margin-top:12px;padding:10px 16px;border-radius:12px;background:#1db954;color:#fff;text-decoration:none;font-weight:600}
   </style>
   <script>
     (function(){
-      var url = ${JSON.stringify(deepLink)};
-      window.location.href = url;
-      setTimeout(function(){ window.location.href = url; }, 900);
+      var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+      var appUrl = ${JSON.stringify(deepLink)};
+      var webUrl = ${JSON.stringify(webReturn)};
+      if (isMobile) {
+        window.location.href = appUrl;
+        setTimeout(function(){ window.location.href = appUrl; }, 900);
+      } else {
+        window.location.href = webUrl;
+      }
     })();
   </script>
 </head>
 <body>
   <div class="card">
-    <h2 style="margin:0 0 8px 0;font-size:20px;">Returning to GiveBlack…</h2>
-    <p class="muted" style="margin:0 0 14px 0;">If the app doesn’t open automatically, tap the button below.</p>
-    <p style="margin:0;"><a href="${deepLink}">Open GiveBlack</a></p>
+    <h2 style="margin:0 0 8px 0;font-size:20px;">Returning to GiveBlack</h2>
+    <p class="muted" style="margin:0 0 14px 0;">Choose where to continue.</p>
+    <p style="margin:0;"><a href="${deepLink}">Open mobile app</a></p>
+    <p style="margin:12px 0 0 0;"><a class="btn" href="${webReturn}">Organization portal</a></p>
   </div>
 </body>
 </html>`;

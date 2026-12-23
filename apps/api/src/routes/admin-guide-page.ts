@@ -42,7 +42,7 @@ function publicAdminguideUrl(origin: string): string {
 
 export const adminGuidePageRoutes: FastifyPluginAsync = async (app) => {
   const render = async () => {
-    const supportEmail = env.SUPPORT_EMAIL || "info@giveblackapp.com";
+    const supportEmail = env.SUPPORT_EMAIL || "support@giveblackapp.com";
     const siteUrl = env.APP_URL || "https://giveblackapp.com/";
     let siteLabel = "giveblackapp.com";
     try {

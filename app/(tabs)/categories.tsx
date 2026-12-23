@@ -9,7 +9,7 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
-import { useSafeInsets } from "@/lib/safe-area";
+import { useTabBarScrollPadding } from "@/lib/tab-bar-inset";
 import { Ionicons } from "@expo/vector-icons";
 import Animated, {
   FadeInDown,
@@ -19,8 +19,10 @@ import Animated, {
 } from "react-native-reanimated";
 import Colors from "@/constants/colors";
 import { useTheme, useThemeColors } from "@/context/ThemeContext";
-import { useApp, type Category } from "@/context/AppContext";
+import { useApp, type Category, type Organization } from "@/context/AppContext";
+import OrgAvatar from "@/components/OrgAvatar";
 import { useAuth } from "@/context/AuthContext";
+import { resolveAvatarUrl } from "@/lib/avatar-url";
 
 /** When API has no per-category colors, match admin default. */
 const DEFAULT_CATEGORY_THEME = Colors.categoryDefaultAccent;
@@ -60,7 +62,6 @@ function CategoryRow({ cat, index }: { cat: Category; index: number }) {
               contentFit="cover"
               cachePolicy="memory-disk"
               priority="high"
-              placeholder={{ color: iconBg }}
               transition={0}
             />
           ) : (
@@ -69,7 +70,46 @@ function CategoryRow({ cat, index }: { cat: Category; index: number }) {
         </View>
         <View style={styles.catTextWrap}>
           <Text style={[styles.catName, { color: c.text }]}>{cat.name}</Text>
-          <Text style={[styles.catCount, { color: c.textMuted }]}>{count} organizations</Text>
+          <Text style={[styles.catCount, { color: c.textMuted }]}>{count} {count === 1 ? "organization" : "organizations"}</Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={c.textLight} />
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function OrgResultRow({ org, categoryName, index }: { org: Organization; categoryName?: string; index: number }) {
+  const c = useThemeColors();
+  const { isDark } = useTheme();
+  const rowBorder = isDark ? "rgba(255,255,255,0.06)" : c.border;
+  const initials =
+    org.initials ||
+    org.name
+      .split(/\s+/)
+      .map((w) => w.charAt(0))
+      .join("")
+      .slice(0, 2)
+      .toUpperCase();
+
+  return (
+    <Animated.View entering={FadeInDown.delay(index * 30).duration(300)}>
+      <Pressable
+        onPress={() => router.push({ pathname: "/organization/[id]", params: { id: org.id } })}
+        style={[styles.categoryRow, { backgroundColor: c.cardBg, borderColor: rowBorder }]}
+      >
+        <OrgAvatar
+          imageUrl={org.imageUrl || org.image_url}
+          thumbnailUrl={org.thumbnailUrl || org.thumbnail_url}
+          initials={initials}
+          imageColor={org.imageColor || org.image_color || DEFAULT_CATEGORY_THEME}
+          size={48}
+          fontSize={14}
+        />
+        <View style={styles.catTextWrap}>
+          <Text style={[styles.catName, { color: c.text }]} numberOfLines={2}>{org.name}</Text>
+          {categoryName ? (
+            <Text style={[styles.catCount, { color: c.textMuted }]} numberOfLines={1}>{categoryName}</Text>
+          ) : null}
         </View>
         <Ionicons name="chevron-forward" size={18} color={c.textLight} />
       </Pressable>
@@ -78,10 +118,10 @@ function CategoryRow({ cat, index }: { cat: Category; index: number }) {
 }
 
 export default function CategoriesScreen() {
-  const { categories, setLastMeaningfulRoute } = useApp();
+  const { categories, organizations, setLastMeaningfulRoute } = useApp();
   const c = useThemeColors();
-  const insets = useSafeInsets();
-  const { user } = useAuth();
+  const tabBarScrollPadding = useTabBarScrollPadding();
+  const { user, avatarUrl } = useAuth();
   const [search, setSearch] = useState("");
 
   useFocusEffect(
@@ -90,29 +130,54 @@ export default function CategoriesScreen() {
     }, [setLastMeaningfulRoute])
   );
 
-  const bottomPad = insets.bottom;
+  const query = search.trim().toLowerCase();
 
   const filtered = useMemo(
-    () =>
-      search.trim()
-        ? categories.filter((ct) =>
-            ct.name.toLowerCase().includes(search.toLowerCase())
-          )
-        : categories,
-    [search, categories]
+    () => (query ? categories.filter((ct) => ct.name.toLowerCase().includes(query)) : categories),
+    [query, categories]
   );
+
+  const categoryNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    categories.forEach((ct) => map.set(String(ct.id), ct.name));
+    return map;
+  }, [categories]);
+
+  // Search every organization, not just those inside one category.
+  const matchingOrgs = useMemo(() => {
+    if (!query) return [];
+    const byName: Organization[] = [];
+    const byDescription: Organization[] = [];
+    for (const o of organizations) {
+      if ((o.name || "").toLowerCase().includes(query)) byName.push(o);
+      else if ((o.description || "").toLowerCase().includes(query)) byDescription.push(o);
+    }
+    const sortByName = (a: Organization, b: Organization) => a.name.localeCompare(b.name);
+    return [...byName.sort(sortByName), ...byDescription.sort(sortByName)];
+  }, [query, organizations]);
 
   const rawName = user?.name?.trim();
   const derivedFromName = rawName ? rawName.split(" ")[0] : "";
   const derivedFromEmail = !derivedFromName && user?.email ? user.email.split("@")[0] : "";
   const firstName = derivedFromName || derivedFromEmail || "Friend";
   const avatarInitial = firstName[0]?.toUpperCase() || "F";
+  const displayAvatarUrl = resolveAvatarUrl(avatarUrl);
 
   return (
     <View style={[styles.container, { backgroundColor: c.background }]}>
       <View style={styles.profileRow}>
-        <View style={[styles.avatar, { backgroundColor: c.green }]}>
-          <Text style={styles.avatarText}>{avatarInitial}</Text>
+        <View style={[styles.avatar, { backgroundColor: c.green, overflow: "hidden" }]}>
+          {displayAvatarUrl ? (
+            <Image
+              source={{ uri: displayAvatarUrl }}
+              style={styles.avatarImage}
+              contentFit="cover"
+              cachePolicy="memory-disk"
+              transition={200}
+            />
+          ) : (
+            <Text style={styles.avatarText}>{avatarInitial}</Text>
+          )}
         </View>
         <View>
           <Text style={[styles.greeting, { color: c.text }]}>Hello, {firstName}</Text>
@@ -123,7 +188,7 @@ export default function CategoriesScreen() {
         <Ionicons name="search" size={18} color={c.textMuted} style={styles.searchIcon} />
         <TextInput
           style={[styles.searchInput, { color: c.text }]}
-          placeholder="Search Charity Category"
+          placeholder="Search organizations or categories"
           placeholderTextColor={c.textLight}
           value={search}
           onChangeText={setSearch}
@@ -142,12 +207,30 @@ export default function CategoriesScreen() {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.listContent, { paddingBottom: bottomPad + 100 }]}
+        contentContainerStyle={[styles.listContent, { paddingBottom: tabBarScrollPadding }]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
-        {filtered.length === 0 ? (
+        {matchingOrgs.length > 0 && (
+          <>
+            <Text style={[styles.sectionLabel, { color: c.textMuted }]}>Organizations</Text>
+            {matchingOrgs.map((org, i) => (
+              <OrgResultRow
+                key={`org-${org.id}`}
+                org={org}
+                index={i}
+                categoryName={categoryNameById.get(String(org.categoryId ?? org.category_id ?? ""))}
+              />
+            ))}
+            {filtered.length > 0 && (
+              <Text style={[styles.sectionLabel, { color: c.textMuted, marginTop: 8 }]}>Categories</Text>
+            )}
+          </>
+        )}
+        {filtered.length === 0 && matchingOrgs.length === 0 ? (
           <View style={styles.emptyState}>
             <Ionicons name="search-outline" size={48} color={c.border} />
-            <Text style={[styles.emptyText, { color: c.textMuted }]}>No categories found</Text>
+            <Text style={[styles.emptyText, { color: c.textMuted }]}>No organizations or categories found</Text>
           </View>
         ) : (
           filtered.map((cat, i) => (
@@ -178,6 +261,11 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
+  },
+  avatarImage: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
   },
   avatarText: {
     fontFamily: "SpaceGrotesk_700Bold",
@@ -270,6 +358,12 @@ const styles = StyleSheet.create({
     fontFamily: "SpaceGrotesk_400Regular",
     fontSize: 12,
     marginTop: 1,
+  },
+  sectionLabel: {
+    fontFamily: "SpaceGrotesk_600SemiBold",
+    fontSize: 12,
+    letterSpacing: 0.6,
+    textTransform: "uppercase",
   },
   emptyState: {
     alignItems: "center",

@@ -126,7 +126,16 @@ export default function AdminEmailsPage() {
           <Mail className="h-6 w-6" /> Admin Emails
         </h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Up to {MAX_ADMIN_EMAILS} emails that receive BCC on charity request approve/reject notifications.
+          Notification recipients only (BCC on charity and campaign alerts). This does <strong>not</strong> grant
+          admin panel login.
+        </p>
+        <p className="text-sm text-muted-foreground mt-2">
+          To let someone sign in, add them under{" "}
+          <a href="/staff" className="text-primary underline underline-offset-2">
+            Staff
+          </a>{" "}
+          with role Admin, Manager, or Staff. They must use a non-charity email, or a separate account from their org
+          login.
         </p>
       </div>
 
@@ -161,7 +170,10 @@ export default function AdminEmailsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Add admin email</CardTitle>
+          <CardTitle className="text-base">Add notification email</CardTitle>
+          <p className="text-sm text-muted-foreground font-normal">
+            Receives admin alert copies only. For dashboard access, use the Staff page instead.
+          </p>
         </CardHeader>
         <CardContent className="space-y-4">
           <form onSubmit={handleAdd} className="flex gap-2 flex-wrap items-end">

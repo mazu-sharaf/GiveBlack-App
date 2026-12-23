@@ -1,8 +1,13 @@
 import type { FastifyPluginAsync } from "fastify";
 import { db } from "../lib/db.js";
+import {
+  computeDonationFeeDisplay,
+  educationContributionLabel,
+  endowmentContributionLabel,
+} from "../lib/donation-fee-display.js";
 
 const WEBSITE = "https://giveblackapp.com";
-const SUPPORT_EMAIL = "info@giveblackapp.com";
+const SUPPORT_EMAIL = "support@giveblackapp.com";
 
 export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
   const handler = async (request: any, reply: any) => {
@@ -15,19 +20,23 @@ export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
     let date: string;
     let reference: string;
     let amount: number;
-    let netToOrg: number;
     let platformFee: number;
     let educationAmount: number;
     let endowmentAmount: number;
+    let orgAmount: number;
+    let fundOrgName: string | null = null;
 
     if (donationId) {
       const res = await db.query(
         `select d.id, d.amount, d.currency, d.paid_at, d.created_at,
                 d.donor_name, d.donor_email, d.is_anonymous, d.stripe_payment_intent_id,
                 d.platform_fee_amount, d.reinvest_amount, d.endowment_amount, d.net_amount_cents,
-                o.name as org_name, o.absorb_fees
+                d.reinvest_opt_in, d.endowment_opt_in,
+                o.name as org_name, o.absorb_fees,
+                fo.name as fund_org_name
          from donations d
          left join organizations o on o.id = d.org_id
+         left join organizations fo on fo.id = d.fund_code_org_id
          where d.id = $1 and d.status = 'succeeded'
          limit 1`,
         [donationId]
@@ -42,24 +51,23 @@ export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
       donorName = isAnonymous ? "Anonymous Donor" : ((row.donor_name as string) || "Donor");
       const paidDate = row.paid_at ? new Date(row.paid_at as string) : new Date(row.created_at as string);
       date = paidDate.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-      reference = (row.stripe_payment_intent_id as string || row.id as string).slice(-12).toUpperCase();
+      reference = ((row.stripe_payment_intent_id as string) || (row.id as string)).slice(-12).toUpperCase();
       amount = Number(row.amount);
-      platformFee =
-        row.platform_fee_amount != null
-          ? Number(row.platform_fee_amount)
-          : parseFloat((amount * 0.03).toFixed(2));
-      educationAmount =
-        row.reinvest_amount != null
-          ? Number(row.reinvest_amount)
-          : parseFloat((amount * 0.05).toFixed(2));
-      endowmentAmount =
-        row.endowment_amount != null
-          ? Number(row.endowment_amount)
-          : parseFloat((amount * 0.01).toFixed(2));
-      netToOrg =
-        row.net_amount_cents != null && Number(row.net_amount_cents) >= 0
-          ? Number(row.net_amount_cents) / 100
-          : parseFloat((amount - platformFee - educationAmount - endowmentAmount).toFixed(2));
+      fundOrgName = (row.fund_org_name as string) || null;
+
+      const fees = computeDonationFeeDisplay({
+        amount,
+        platformFeeAmount: row.platform_fee_amount as number | null,
+        reinvestAmount: row.reinvest_amount as number | null,
+        endowmentAmount: row.endowment_amount as number | null,
+        netAmountCents: row.net_amount_cents as number | null,
+        reinvestOptIn: row.reinvest_opt_in as boolean | null,
+        endowmentOptIn: row.endowment_opt_in as boolean | null,
+      });
+      platformFee = fees.platformFee;
+      educationAmount = fees.educationAmount;
+      endowmentAmount = fees.endowmentAmount;
+      orgAmount = fees.orgAmount;
     } else {
       isAnonymous = q.isAnonymous === "true";
       orgName = q.orgName || "Organization";
@@ -67,10 +75,13 @@ export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
       date = q.date || new Date().toLocaleDateString();
       reference = q.reference || "N/A";
       amount = parseFloat(q.amount || "0");
-      netToOrg = parseFloat(q.netToOrg || "0");
       platformFee = parseFloat(q.platformFee || "0");
       educationAmount = parseFloat(q.educationAmount || "0");
       endowmentAmount = parseFloat(q.endowmentAmount || "0");
+      orgAmount = parseFloat(q.netToOrg || "0");
+      if (!orgAmount && amount > 0) {
+        orgAmount = parseFloat((amount - platformFee - educationAmount - endowmentAmount).toFixed(2));
+      }
     }
 
     // @ts-ignore -- pdfkit has no type declarations
@@ -88,26 +99,22 @@ export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
       doc.on("end", () => resolve(Buffer.concat(chunks)));
     });
 
-    const green = "#059669";
+    const green = "#1cbf72";
     const darkBg = "#111111";
     const gray = "#888888";
     const black = "#111111";
     const lightGray = "#e0e0e0";
 
-    // ── Header ──────────────────────────────────────────────────────────
     doc.rect(0, 0, doc.page.width, 120).fill(darkBg);
     doc.fontSize(28).fillColor("#ffffff").text("GiveBlack", 50, 38, { align: "left" });
     doc.fontSize(12).fillColor(green).text("Donation Receipt", 50, 76, { align: "left" });
 
-    // ── Donor / org details ─────────────────────────────────────────────
     let y = 150;
-
     const labelX = 50;
-    const valueX = 220;
 
     function row(label: string, value: string, valueColor = black) {
       doc.fontSize(11).fillColor(gray).text(label, labelX, y);
-      doc.fontSize(12).fillColor(valueColor).text(value, valueX, y);
+      doc.fontSize(12).fillColor(valueColor).text(value, 220, y);
       y += 26;
     }
 
@@ -116,13 +123,11 @@ export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
     row("Donor", donorName);
     row("Organization", orgName);
 
-    // ── Divider ─────────────────────────────────────────────────────────
     y += 10;
     doc.moveTo(50, y).lineTo(545, y).strokeColor(lightGray).stroke();
     y += 22;
 
-    // ── Payment Summary ─────────────────────────────────────────────────
-    doc.fontSize(14).fillColor(black).text("Payment Details", labelX, y);
+    doc.fontSize(14).fillColor(black).text("Fee Breakdown", labelX, y);
     y += 32;
 
     function amountRow(label: string, value: number, color = black) {
@@ -131,41 +136,47 @@ export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
       y += 26;
     }
 
-    amountRow("Total Charged", amount);
     amountRow("Platform Fee (3%)", platformFee);
     if (educationAmount > 0) {
-      amountRow("Education Reinvestment", educationAmount);
+      amountRow(educationContributionLabel(fundOrgName), educationAmount);
     }
     if (endowmentAmount > 0) {
-      amountRow("Endowment Contribution", endowmentAmount);
+      amountRow(endowmentContributionLabel(fundOrgName), endowmentAmount);
     }
 
-    // Divider before net line
     y += 4;
     doc.moveTo(labelX, y).lineTo(545, y).strokeColor(lightGray).stroke();
     y += 16;
 
-    amountRow("Net to Organization", netToOrg, green);
+    amountRow(`Amount to ${orgName}`, orgAmount, green);
 
-    // ── Divider ─────────────────────────────────────────────────────────
+    y += 4;
+    doc.moveTo(labelX, y).lineTo(545, y).strokeColor(lightGray).stroke();
     y += 16;
+
+    doc.fontSize(12).fillColor(black).text("Total", labelX, y);
+    doc.fontSize(14).fillColor(black).text(`$${amount.toFixed(2)}`, 400, y, { width: 145, align: "right" });
+    y += 30;
+
+    y += 10;
     doc.moveTo(50, y).lineTo(545, y).strokeColor(lightGray).stroke();
     y += 24;
 
-    // ── Disclaimer ──────────────────────────────────────────────────────
     doc.fontSize(10).fillColor(gray).text(
       "This receipt is provided for your records. GiveBlack is a platform that facilitates donations to Black-led educational organizations. Please consult your tax advisor regarding the deductibility of this donation.",
-      labelX, y, { width: 495, lineGap: 4 }
+      labelX,
+      y,
+      { width: 495, lineGap: 4 }
     );
 
     y += 58;
-
-    // ── Footer ───────────────────────────────────────────────────────────
     doc.moveTo(50, y).lineTo(545, y).strokeColor(lightGray).stroke();
     y += 16;
 
-    doc.fontSize(9).fillColor("#888888")
-      .text(`GiveBlack · ${WEBSITE} · ${SUPPORT_EMAIL}`, labelX, y, { align: "center", width: 495 });
+    doc.fontSize(9).fillColor("#888888").text(`GiveBlack · ${WEBSITE} · ${SUPPORT_EMAIL}`, labelX, y, {
+      align: "center",
+      width: 495,
+    });
 
     doc.end();
 
@@ -173,8 +184,6 @@ export const receiptPdfRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(pdfBuffer);
   };
 
-  // NOTE: In production nginx only proxies `/c/*` and `/app/*` to the API.
-  // Keep `/receipt-pdf` for local/dev, and serve `/c/receipt-pdf` for the public donation thank-you flow.
   app.get("/receipt-pdf", handler);
   app.get("/c/receipt-pdf", handler);
 };

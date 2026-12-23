@@ -78,7 +78,7 @@ const INPUT = [
       "Provides academic support and mentorship to help students reach their full potential.",
     goal: 14000,
     raised: 5200,
-    avatarColor: "#10B981",
+    avatarColor: "#1cbf72",
   },
 
   // FASHION
@@ -124,7 +124,7 @@ const INPUT = [
       "Improves health outcomes through education, advocacy, and community programs.",
     goal: 20000,
     raised: 9100,
-    avatarColor: "#047857",
+    avatarColor: "#1cbf72",
   },
   {
     name: "Human Biology",
@@ -198,7 +198,7 @@ const INPUT = [
       "Promotes unity and shared growth through collaborative community programs.",
     goal: 14000,
     raised: 5400,
-    avatarColor: "#059669",
+    avatarColor: "#1cbf72",
   },
   {
     name: "Yoga2Sleep",

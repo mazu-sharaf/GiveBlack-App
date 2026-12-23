@@ -1,7 +1,8 @@
 import { Navigate } from "react-router-dom";
-import { isAuthenticated } from "@/lib/admin-auth";
+import { clearStaleSession, hasValidSession } from "@/lib/admin-auth";
 
 export const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
-  if (!isAuthenticated()) return <Navigate to="/login" replace />;
+  clearStaleSession();
+  if (!hasValidSession()) return <Navigate to="/login" replace />;
   return <>{children}</>;
 };

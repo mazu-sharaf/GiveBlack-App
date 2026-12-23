@@ -20,10 +20,20 @@ interface SearchResult {
   mainImageUrl?: string;
 }
 
+interface OrgResult {
+  id: string;
+  name: string;
+  description?: string;
+  imageUrl?: string;
+  thumbnailUrl?: string;
+  initials: string;
+  imageColor: string;
+}
+
 export default function SearchScreen() {
   const insets = useSafeInsets();
   const c = useThemeColors();
-  const { campaigns, setLastMeaningfulRoute } = useApp();
+  const { campaigns, organizations, setLastMeaningfulRoute } = useApp();
   const [query, setQuery] = useState("");
 
   useFocusEffect(
@@ -32,6 +42,7 @@ export default function SearchScreen() {
     }, [setLastMeaningfulRoute])
   );
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [orgResults, setOrgResults] = useState<OrgResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -39,8 +50,9 @@ export default function SearchScreen() {
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
-    if (query.length < 2) {
+    if (query.trim().length < 2) {
       setResults([]);
+      setOrgResults([]);
       setSearched(false);
       return;
     }
@@ -48,7 +60,24 @@ export default function SearchScreen() {
     debounceRef.current = setTimeout(() => {
       setLoading(true);
       setSearched(true);
-      const q = query.toLowerCase();
+      const q = query.trim().toLowerCase();
+      setOrgResults(
+        organizations
+          .filter(
+            (o) =>
+              (o.name || "").toLowerCase().includes(q) ||
+              (o.description || "").toLowerCase().includes(q)
+          )
+          .map((o) => ({
+            id: o.id,
+            name: o.name,
+            description: o.description,
+            imageUrl: o.imageUrl || o.image_url,
+            thumbnailUrl: o.thumbnailUrl || o.thumbnail_url,
+            initials: o.initials || "",
+            imageColor: o.imageColor || o.image_color || "",
+          }))
+      );
       const filtered = campaigns.filter(
         (c) =>
           (c.title || "").toLowerCase().includes(q) ||
@@ -71,7 +100,7 @@ export default function SearchScreen() {
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [query, campaigns]);
+  }, [query, campaigns, organizations]);
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -82,7 +111,7 @@ export default function SearchScreen() {
           <Ionicons name="search-outline" size={20} color={c.textMuted} />
           <TextInput
             style={[styles.searchInput, { color: c.text }]}
-            placeholder="Search campaigns..."
+            placeholder="Search organizations and campaigns..."
             placeholderTextColor={c.textMuted}
             value={query}
             onChangeText={setQuery}
@@ -99,6 +128,34 @@ export default function SearchScreen() {
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
       >
+        {orgResults.length > 0 && (
+          <Text style={[styles.sectionTitle, { color: c.textMuted }]}>Organizations</Text>
+        )}
+        {orgResults.map((org) => (
+          <Pressable
+            key={`org-${org.id}`}
+            style={[styles.resultCard, { backgroundColor: c.cardBg, alignItems: "center" }]}
+            onPress={() => router.push({ pathname: "/organization/[id]", params: { id: org.id } })}
+          >
+            <OrgAvatar
+              imageUrl={org.imageUrl}
+              thumbnailUrl={org.thumbnailUrl}
+              initials={org.initials}
+              imageColor={org.imageColor}
+              size={56}
+              fontSize={16}
+            />
+            <View style={styles.resultBody}>
+              <Text style={[styles.resultName, { color: c.text, marginBottom: 4 }]} numberOfLines={2}>{org.name}</Text>
+              {!!org.description && (
+                <Text style={[styles.resultMeta, { color: c.textMuted }]} numberOfLines={2}>{org.description}</Text>
+              )}
+            </View>
+          </Pressable>
+        ))}
+        {results.length > 0 && (
+          <Text style={[styles.sectionTitle, { color: c.textMuted }]}>Campaigns</Text>
+        )}
         {results.map((item, i) => {
           const pct = item.goal > 0 ? Math.min((item.raised / item.goal) * 100, 100) : 0;
           return (
@@ -121,10 +178,10 @@ export default function SearchScreen() {
             </Pressable>
           );
         })}
-        {searched && results.length === 0 && !loading && (
+        {searched && results.length === 0 && orgResults.length === 0 && !loading && (
           <View style={styles.empty}>
             <Ionicons name="search-outline" size={48} color={c.textMuted} />
-            <Text style={[styles.emptyText, { color: c.textMuted }]}>No campaigns found</Text>
+            <Text style={[styles.emptyText, { color: c.textMuted }]}>No results found</Text>
           </View>
         )}
       </ScrollView>
@@ -140,6 +197,7 @@ const styles = StyleSheet.create({
   searchBox: { flex: 1, flexDirection: "row", alignItems: "center", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, gap: 8 },
   searchInput: { flex: 1, fontFamily: "SpaceGrotesk_400Regular", fontSize: 15 },
   results: { padding: 16, gap: 12 },
+  sectionTitle: { fontFamily: "SpaceGrotesk_600SemiBold", fontSize: 13, textTransform: "uppercase", letterSpacing: 0.5 },
   resultCard: { flexDirection: "row", borderRadius: 12, overflow: "hidden", padding: 12, gap: 12 },
   resultImage: { width: 80, height: 80, borderRadius: 8 },
   resultBody: { flex: 1, justifyContent: "center" },

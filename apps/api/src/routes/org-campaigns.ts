@@ -5,6 +5,7 @@ import { resolveOrgForCharityUser } from "../lib/charity-org.js";
 import { TIER_LIMITS } from "../lib/tier-limits.js";
 import { notifyAdminsNewCampaign } from "../services/admin-notify.js";
 import { scheduleR2Delete, scheduleR2DeleteMany } from "../lib/storage-r2.js";
+import { publicCampaignShareUrl } from "../lib/campaign-share-url.js";
 
 const MAX_TEXT = 20000;
 
@@ -65,6 +66,8 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
       const [result, periodRes] = await Promise.all([
         db.query(
           `select c.id, c.title, c.description, c.story, c.about, c.status, c.goal,
+                 coalesce(c.raised, 0)::numeric as baseline_raised,
+                 coalesce(c.donor_count, 0)::int as baseline_donor_count,
                  (coalesce(c.raised, 0) + coalesce(cd.raised, 0)) as raised,
                  (coalesce(c.donor_count, 0) + coalesce(cd.donor_count, 0))::int as donor_count,
                   c.main_image_url as image_url, c.location, c.created_at
@@ -277,6 +280,24 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
         if (imageTrimmed.length > 2000) return reply.code(400).send({ error: "Image URL is too long" });
         const imageUrl = imageTrimmed || null;
 
+        const raisedRaw = body.raised;
+        const raised =
+          raisedRaw === undefined || raisedRaw === null || raisedRaw === ""
+            ? 0
+            : Number(raisedRaw);
+        if (!Number.isFinite(raised) || raised < 0) {
+          return reply.code(400).send({ error: "Amount raised must be zero or greater" });
+        }
+
+        const donorCountRaw = body.donor_count;
+        const donorCount =
+          donorCountRaw === undefined || donorCountRaw === null || donorCountRaw === ""
+            ? 0
+            : Number(donorCountRaw);
+        if (!Number.isInteger(donorCount) || donorCount < 0) {
+          return reply.code(400).send({ error: "Donor count must be a whole number zero or greater" });
+        }
+
         const galleryRaw = (body.gallery ?? null) as unknown;
         const gallery = Array.isArray(galleryRaw) ? galleryRaw : [];
         if (gallery.length > 5) return reply.code(400).send({ error: "At most 5 gallery images are allowed" });
@@ -291,9 +312,9 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
         const id = `camp-${Date.now()}`;
 
         await db.query(
-          `insert into campaigns (id, title, description, story, about, goal, raised, status, organization_id, location, main_image_url, created_at)
-           values ($1, $2, $3, $4, $5, $6, 0, 'pending_review', $7, $8, $9, now())`,
-          [id, title, description, story, about, goal, orgId, location, imageUrl]
+          `insert into campaigns (id, title, description, story, about, goal, raised, donor_count, status, organization_id, location, main_image_url, created_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, 'pending_review', $9, $10, $11, now())`,
+          [id, title, description, story, about, goal, raised, donorCount, orgId, location, imageUrl]
         );
 
         if (galleryItems.length) {
@@ -316,7 +337,9 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
           campaignId: id,
           title,
           orgName,
-        }).catch(() => {});
+        }).catch((err: unknown) => {
+          request.log.error({ err, campaignId: id }, "Failed to send new campaign admin email");
+        });
 
         return {
           success: true,
@@ -362,10 +385,28 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
       const body = request.body as Record<string, unknown>;
       const sets: string[] = [];
       const values: unknown[] = [];
-      const allowed = ["title", "description", "story", "about", "goal", "location", "image_url"];
+      const allowed = ["title", "description", "story", "about", "goal", "location", "image_url", "raised", "donor_count"];
       let newMainImage: string | undefined;
       for (const key of allowed) {
         if (body[key] !== undefined) {
+          if (key === "raised") {
+            const raised = Number(body[key]);
+            if (!Number.isFinite(raised) || raised < 0) {
+              return reply.code(400).send({ error: "Amount raised must be zero or greater" });
+            }
+            values.push(raised);
+            sets.push(`raised = $${values.length}`);
+            continue;
+          }
+          if (key === "donor_count") {
+            const donorCount = Number(body[key]);
+            if (!Number.isInteger(donorCount) || donorCount < 0) {
+              return reply.code(400).send({ error: "Donor count must be a whole number zero or greater" });
+            }
+            values.push(donorCount);
+            sets.push(`donor_count = $${values.length}`);
+            continue;
+          }
           values.push(body[key]);
           const column = key === "image_url" ? "main_image_url" : key;
           if (column === "main_image_url") newMainImage = String(body[key] ?? "") || "";
@@ -875,7 +916,7 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
         const publicHost = process.env.EXPO_PUBLIC_DOMAIN || "giveblackapp.com";
         return {
           participant: row,
-          shareUrl: `https://${publicHost}/link/c/${encodeURIComponent(campaignId)}?seller=${encodeURIComponent(code)}`,
+          shareUrl: publicCampaignShareUrl(publicHost, campaignId, code),
         };
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -916,7 +957,7 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
       const publicHost = process.env.EXPO_PUBLIC_DOMAIN || "giveblackapp.com";
       const participants = (res.rows as Array<Record<string, unknown>>).map((p) => ({
         ...p,
-        shareUrl: `https://${publicHost}/link/c/${encodeURIComponent(campaignId)}?seller=${encodeURIComponent(String(p.code))}`,
+        shareUrl: publicCampaignShareUrl(publicHost, campaignId, String(p.code)),
       }));
       return { participants };
     }

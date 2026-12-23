@@ -17,6 +17,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useThemeColors } from "@/context/ThemeContext";
 import { apiPost, getApiUrl } from "@/lib/query-client";
 import { isNativeStripeAvailable, presentNativePaymentSheet } from "@/lib/stripe-confirm";
+import * as WebBrowser from "expo-web-browser";
 
 const PENDING_SUB_SYNC_KEY = "@gb_pending_subscription_sync";
 
@@ -35,6 +36,7 @@ const FREE_FEATURES = [
 ];
 
 const GROWTH_FEATURES = [
+  { icon: "gift-outline" as const, text: "7-day free trial, card required" },
   { icon: "megaphone-outline" as const, text: "5 community campaigns" },
   { icon: "cash-outline" as const, text: "Up to $50,000 goal per campaign" },
   { icon: "time-outline" as const, text: "7-day payout hold before funds transfer" },
@@ -44,6 +46,7 @@ const GROWTH_FEATURES = [
 ];
 
 const INSTITUTIONAL_FEATURES = [
+  { icon: "gift-outline" as const, text: "7-day free trial, card required" },
   { icon: "megaphone-outline" as const, text: "Unlimited community campaigns" },
   { icon: "cash-outline" as const, text: "Unlimited goal per campaign" },
   { icon: "time-outline" as const, text: "7-day payout hold before funds transfer" },
@@ -187,7 +190,22 @@ export default function CharityPlanScreen() {
     try {
       const nativeAvailable = await isNativeStripeAvailable();
       if (!nativeAvailable || Platform.OS === "web") {
-        Alert.alert("Native payments unavailable", "Please use an iOS/Android build with Stripe native module enabled.");
+        const json = await apiPost<{ url?: string }>(
+          "/api/subscriptions/create-checkout",
+          {
+            org_id: orgId,
+            tier: planTier,
+            success_url: "https://org.giveblackapp.com/subscriptions?session_id={CHECKOUT_SESSION_ID}",
+            cancel_url: "https://org.giveblackapp.com/subscriptions",
+          },
+          session.accessToken
+        );
+        if (json?.url) {
+          await WebBrowser.openBrowserAsync(json.url);
+          await loadSubscription();
+        } else {
+          Alert.alert("Checkout unavailable", "Could not start checkout. Please try again.");
+        }
         return;
       }
       const data = await apiPost<any>(

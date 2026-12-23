@@ -4,6 +4,7 @@ import { db } from "../lib/db.js";
 import { getStripe } from "../services/stripe.js";
 import { resolveDonorAvatarUrl } from "../lib/donor-portrait.js";
 import { scheduleR2Delete } from "../lib/storage-r2.js";
+import { queryCombinedRank, queryCombinedTopDonorRows } from "../lib/leaderboard-rank.js";
 
 function splitNameParts(display: string): { first_name: string; last_name: string } {
   const t = display.trim();
@@ -23,25 +24,8 @@ type TopDonorRow = {
   last_donation_at?: string | null;
 };
 
-async function queryTopDonorRows(limit: number) {
-  const res = await db.query(
-    `select u.id,
-            u.email,
-            u.full_name,
-            u.avatar_url,
-            s.total_amount_cents,
-            s.donation_count,
-            s.last_donation_at
-     from donor_stats s
-     join users u on u.id = s.user_id
-     order by s.total_amount_cents desc,
-              s.donation_count desc,
-              s.last_donation_at desc nulls last,
-              s.user_id desc
-     limit $1`,
-    [limit]
-  );
-  return res.rows as TopDonorRow[];
+async function queryTopDonorRows(limit: number, includeBreakdown = false) {
+  return queryCombinedTopDonorRows(limit, includeBreakdown);
 }
 
 function mapTopDonorRow(row: TopDonorRow, includeEmail: boolean) {
@@ -152,33 +136,14 @@ export const donorsRoutes: FastifyPluginAsync = async (app) => {
         );
       }
 
-      const rankRes = await db.query(
-        `select (1 + count(*)::int) as rank
-         from donor_stats s
-         where
-           (s.total_amount_cents > $1::bigint)
-           or (s.total_amount_cents = $1::bigint and s.donation_count > $2::int)
-           or (
-             s.total_amount_cents = $1::bigint
-             and s.donation_count = $2::int
-             and coalesce(s.last_donation_at, '1970-01-01'::timestamptz) > coalesce($3::timestamptz, '1970-01-01'::timestamptz)
-           )
-           or (
-             s.total_amount_cents = $1::bigint
-             and s.donation_count = $2::int
-             and coalesce(s.last_donation_at, '1970-01-01'::timestamptz) = coalesce($3::timestamptz, '1970-01-01'::timestamptz)
-             and s.user_id::text > $4::text
-           )`,
-        [total, donationCount, lastDonationAt, user.sub]
-      );
-      const rankRow = rankRes.rows[0] as { rank: number } | undefined;
+      const rank = await queryCombinedRank(user.sub);
 
       return {
         total_amount_cents: total,
         donation_count: donationCount,
         first_donation_at: firstDonationAt,
         last_donation_at: lastDonationAt,
-        rank: rankRow?.rank ?? null,
+        rank,
       };
     }
   );
@@ -198,8 +163,12 @@ export const donorsRoutes: FastifyPluginAsync = async (app) => {
     async (request) => {
       const { limit = "20" } = request.query as { limit?: string };
       const lim = Math.min(Math.max(parseInt(limit || "20", 10) || 20, 1), 100);
-      const rows = await queryTopDonorRows(lim);
-      const donors = rows.map((r) => mapTopDonorRow(r, true));
+      const rows = await queryTopDonorRows(lim, true);
+      const donors = rows.map((r) => ({
+        ...mapTopDonorRow(r, true),
+        real_amount_cents: Number(r.real_amount_cents ?? 0),
+        demo_amount_cents: Number(r.demo_amount_cents ?? 0),
+      }));
       return { donors };
     }
   );

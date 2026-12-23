@@ -199,7 +199,7 @@ POST /api/admin/storage/upload       - Admin file upload
 
 **Credentials:**
 - Email: `admin@giveblackapp.com`
-- Password: `Admin@123`
+- Password: `<removed: sign in with Google or an email code>`
 - Role: `super_admin`
 
 ---
@@ -259,7 +259,7 @@ STRIPE_WEBHOOK_SECRET=whsec_***
 
 # Brevo (Email)
 BREVO_API_KEY=*** (configured)
-BREVO_SENDER_EMAIL=support@giveblackapp.com
+BREVO_SENDER_EMAIL=info@giveblackapp.com
 
 # Expo (Push Notifications)
 EXPO_PUSH_TOKEN=*** (configured)
@@ -448,7 +448,7 @@ Then:
 
 ### Access Admin Panel
 1. Open: https://giveblackapp.com/admin/
-2. Login: `admin@giveblackapp.com` / `Admin@123`
+2. Login: `admin@giveblackapp.com` / `<removed: sign in with Google or an email code>`
 3. Manage campaigns, donations, users
 
 ### Monitor Backend

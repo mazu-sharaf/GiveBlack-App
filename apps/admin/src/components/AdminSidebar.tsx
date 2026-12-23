@@ -2,7 +2,7 @@ import { useNavigate, NavLink } from "react-router-dom";
 import {
   LayoutDashboard, Building2, Grid3X3, Heart, Users, FileText, CreditCard,
   LogOut, Settings, BookOpen, Zap, Megaphone, X, Shield,
-  Handshake, Mail, GraduationCap, Landmark, Bell, PieChart, NotebookText,
+  Handshake, Mail, GraduationCap, Landmark, Bell, PieChart, NotebookText, UserPlus,
 } from "lucide-react";
 import { logout, getCurrentName, getCurrentRole } from "@/lib/admin-auth";
 import { canAccessNav } from "@/lib/role-access";
@@ -10,6 +10,7 @@ import { getApiBaseUrl } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { GiveBlackLogo } from "@/components/GiveBlackLogo";
 
 const navGroups = [
   {
@@ -26,6 +27,7 @@ const navGroups = [
       { title: "Campaigns", url: "/campaigns", icon: Megaphone },
       { title: "Community", url: "/community-campaigns", icon: Handshake },
       { title: "Charity Requests", url: "/charity-requests", icon: FileText },
+      { title: "Org invitations", url: "/org-invitations", icon: UserPlus },
       { title: "Volunteers", url: "/volunteers", icon: Users },
     ],
   },
@@ -79,23 +81,8 @@ export function AdminSidebar({ open, onClose }: { open: boolean; onClose: () => 
         open ? "translate-x-0" : "-translate-x-full"
       )}
     >
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 px-4 sm:h-[4.375rem]">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-secondary/70">
-            <img
-              src={`${import.meta.env.BASE_URL}giveblack-icon.png`}
-              alt=""
-              aria-hidden
-              width={32}
-              height={32}
-              className="h-8 w-8 object-cover"
-            />
-          </div>
-          <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold tracking-tight text-[#e6ecf0]">Give Black</h1>
-            <p className="line-clamp-2 text-[11px] leading-tight text-[#a7acb1]">Operations hub</p>
-          </div>
-        </div>
+      <div className="flex h-[4.375rem] shrink-0 items-center justify-between border-b border-white/10 px-4">
+        <GiveBlackLogo subtitle="Operations hub" priority />
         <Button
           variant="ghost"
           size="icon"

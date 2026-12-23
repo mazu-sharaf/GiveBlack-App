@@ -6,13 +6,13 @@ import {
   Text,
   StyleSheet,
   Pressable,
-  ScrollView,
   RefreshControl,
   useWindowDimensions,
+  ActivityIndicator,
 } from "react-native";
 import { Image } from "expo-image";
 import { router, useNavigation, useFocusEffect } from "expo-router";
-import { useSafeInsets } from "@/lib/safe-area";
+import { useTabBarScrollPadding } from "@/lib/tab-bar-inset";
 import { Ionicons } from "@expo/vector-icons";
 import Animated from "react-native-reanimated";
 import Colors from "@/constants/colors";
@@ -21,11 +21,19 @@ import { useApp } from "@/context/AppContext";
 import { useAuth } from "@/context/AuthContext";
 import { getPreferredDisplayName } from "@/lib/user-display";
 
-import { getCampaignImage } from "@/constants/images";
+import { defaultAvatar } from "@/constants/images";
 import HeroSection from "@/components/ui/HeroSection";
 import SummaryCard from "@/components/ui/SummaryCard";
 import SearchBar from "@/components/ui/SearchBar";
 import CampaignCard from "@/components/ui/CampaignCard";
+import { AnimatedEntrance } from "@/components/motion/AnimatedEntrance";
+import {
+  CAMPAIGN_CARD_GAP,
+  getCampaignCardHeight,
+  getFeaturedCampaignCardWidth,
+  getFeaturedSnapInterval,
+  getGridCampaignCardWidth,
+} from "@/lib/campaign-card-layout";
 
 const PADDING_H = 20;
 
@@ -39,16 +47,17 @@ export default function HomeScreen() {
     walletBalance,
     isFavorite,
     toggleFavorite,
-    isOffline,
+    isLoadingFeed,
     refresh,
     userProfile,
   } = useApp();
-  const { user, logout, guestLogin, avatarUrl, donationSummary } = useAuth();
-  const insets = useSafeInsets();
+  const { user, logout, guestLogin, avatarUrl, donationSummary, isGuest } = useAuth();
+  const tabBarScrollPadding = useTabBarScrollPadding();
   const c = useThemeColors();
   const { width: screenWidth } = useWindowDimensions();
-  const CARD_WIDTH = Math.min(screenWidth * 0.7, 300);
-  const LATEST_CARD_WIDTH = (screenWidth - PADDING_H * 2 - 14) / 2;
+  const CARD_WIDTH = getFeaturedCampaignCardWidth(screenWidth);
+  const CARD_HEIGHT = getCampaignCardHeight();
+  const LATEST_CARD_WIDTH = getGridCampaignCardWidth(screenWidth);
 
   const [refreshing, setRefreshing] = React.useState(false);
   const onRefresh = React.useCallback(async () => {
@@ -118,6 +127,7 @@ export default function HomeScreen() {
   );
   
   const isEmpty = campaigns.length === 0 && categories.length === 0;
+  const showFeedLoading = isLoadingFeed && isEmpty;
   const [search, setSearch] = React.useState("");
   const filteredCampaigns = React.useMemo(() => {
     if (!search.trim()) return campaigns;
@@ -136,8 +146,6 @@ export default function HomeScreen() {
     });
     return list.slice(0, 6);
   }, [filteredCampaigns]);
-
-  const bottomPad = insets.bottom;
 
   const rawName = getPreferredDisplayName(userProfile.fullName as string | undefined, user?.email, "").trim();
   const derivedFromName = rawName ? rawName.split(" ")[0] : "";
@@ -174,37 +182,55 @@ export default function HomeScreen() {
             params: { id: camp.id },
           })
         }
-        style={{ width: CARD_WIDTH }}
+        style={{ width: CARD_WIDTH, height: CARD_HEIGHT }}
       />
     );
-  }, [isFavorite, toggleFavorite, c, categories, router]);
+  }, [isFavorite, toggleFavorite, categories, router, CARD_WIDTH, CARD_HEIGHT]);
 
   return (
     <View style={[styles.container, { backgroundColor: c.background }]}>
-      <ScrollView
+      <Animated.ScrollView
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingTop: 10, paddingBottom: bottomPad + 100 },
+          { paddingTop: 10, paddingBottom: tabBarScrollPadding },
         ]}
       >
+        <AnimatedEntrance index={0} variant="section">
         <HeroSection>
           <View style={styles.heroHeaderRow}>
-            <View>
-              <Text style={[styles.heroGreeting, { color: Colors.white }]}>
-                {(() => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : h < 21 ? "Good evening" : "Good night"; })()},{" "}
+            <View style={styles.heroHeaderText}>
+              <Text style={[styles.heroGreeting, { color: Colors.white }]} numberOfLines={1}>
+                {(() => {
+                  const h = new Date().getHours();
+                  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : h < 21 ? "Good evening" : "Good night";
+                })()}
+                ,
+              </Text>
+              <Text
+                style={[styles.heroName, { color: Colors.white }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
                 {firstName}
               </Text>
-              <Text style={[styles.heroSub, { color: c.heroBannerSubtext }]}>
+              <Text style={[styles.heroSub, { color: c.heroBannerSubtext }]} numberOfLines={2}>
                 Thank you for supporting Black philanthropy
               </Text>
             </View>
-            <View style={[styles.avatar, { backgroundColor: "rgba(255,255,255,0.15)" }]}>
-              <Text style={styles.avatarText}>{avatarInitial}</Text>
+            <View style={styles.avatar}>
+              {isGuest ? (
+                <Image source={defaultAvatar} style={styles.avatarImage} contentFit="cover" />
+              ) : avatarUrl ? (
+                <Image source={{ uri: avatarUrl }} style={styles.avatarImage} cachePolicy="memory-disk" transition={200} />
+              ) : (
+                <Text style={styles.avatarText}>{avatarInitial}</Text>
+              )}
             </View>
           </View>
           <SummaryCard
+            glass
             label="Total donated"
             amount={
               donationSummary
@@ -220,22 +246,23 @@ export default function HomeScreen() {
             style={{ marginTop: 16 }}
           />
         </HeroSection>
+        </AnimatedEntrance>
 
-        {isOffline && (
-          <View style={[styles.offlineBanner, { backgroundColor: c.warningBg, borderColor: c.warningBorder }]}>
-            <Ionicons name="cloud-offline-outline" size={14} color={c.warningText} />
-            <Text style={[styles.offlineText, { color: c.warningText }]}>Offline - Showing saved data</Text>
+        {showFeedLoading && (
+          <View style={[styles.feedLoading, { backgroundColor: c.cardBg }]}>
+            <ActivityIndicator size="small" color={c.green} />
+            <Text style={[styles.feedLoadingText, { color: c.textMuted }]}>Loading campaigns…</Text>
           </View>
         )}
 
-
-        {isEmpty && !isOffline && (
+        {isEmpty && !isLoadingFeed && (
           <View style={[styles.emptyState, { backgroundColor: c.cardBg }]}>
             <Ionicons name="heart-outline" size={40} color={c.textMuted} />
             <Text style={[styles.emptyStateTitle, { color: c.text }]}>No campaigns yet</Text>
             <Text style={[styles.emptyStateDesc, { color: c.textMuted }]}>Pull down to refresh and discover organizations making a difference</Text>
           </View>
         )}
+        <AnimatedEntrance index={1} variant="section">
         <View style={{ marginTop: 16, marginBottom: 16 }}>
           <SearchBar
             placeholder="Search campaigns..."
@@ -244,9 +271,9 @@ export default function HomeScreen() {
             onClear={() => setSearch("")}
           />
         </View>
+        </AnimatedEntrance>
 
-        {/* Wallet/top-up card removed per latest design */}
-
+        <AnimatedEntrance index={2} variant="section">
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: c.text }]}>Featured Campaigns</Text>
           <Pressable onPress={() => router.push("/all-campaigns?featured=1")}>
@@ -254,6 +281,7 @@ export default function HomeScreen() {
           </Pressable>
         </View>
         {featuredCampaigns.length === 0 ? (
+          showFeedLoading ? null : (
           <View style={[styles.emptyState, { backgroundColor: c.cardBg }]}>
             <Ionicons name="star-outline" size={34} color={c.textMuted} />
             <Text style={[styles.emptyStateTitle, { color: c.text }]}>No featured campaigns yet</Text>
@@ -261,20 +289,25 @@ export default function HomeScreen() {
               Featured campaigns are selected by admins.
             </Text>
           </View>
+          )
         ) : (
           <Animated.ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.featuredRow}
             decelerationRate="fast"
-            snapToInterval={CARD_WIDTH + 16}
+            snapToAlignment="start"
+            disableIntervalMomentum
+            snapToInterval={getFeaturedSnapInterval(CARD_WIDTH)}
           >
             {featuredCampaigns.map((camp, i) => {
               return renderCampaignCard(camp, i);
             })}
           </Animated.ScrollView>
         )}
+        </AnimatedEntrance>
 
+        <AnimatedEntrance index={3} variant="section">
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: c.text }]}>Categories</Text>
           <Pressable onPress={() => router.push("/categories")}>
@@ -286,9 +319,9 @@ export default function HomeScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.pillRow}
         >
-          {categories.map((cat) => (
+          {categories.map((cat, catIndex) => (
+            <AnimatedEntrance key={cat.id} index={catIndex} variant="carousel">
             <Pressable
-              key={cat.id}
               style={[styles.categoryPill, { backgroundColor: c.cardBg, borderColor: c.border }]}
               onPress={() =>
                 router.push({
@@ -299,9 +332,12 @@ export default function HomeScreen() {
             >
               <Text style={[styles.categoryPillText, { color: c.text }]}>{cat.name}</Text>
             </Pressable>
+            </AnimatedEntrance>
           ))}
         </Animated.ScrollView>
+        </AnimatedEntrance>
 
+        <AnimatedEntrance index={4} variant="section">
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: c.text }]}>Latest Campaign</Text>
           <Pressable onPress={() => router.push("/all-campaigns")}>
@@ -309,60 +345,40 @@ export default function HomeScreen() {
           </Pressable>
         </View>
         <View style={styles.latestGrid}>
-          {latest.map((camp, i) => {
-            const pct = camp.goal > 0 ? Math.min((camp.raised / camp.goal) * 100, 100) : 0;
-            return (
-              <Pressable
-                key={camp.id}
-                style={[styles.latestCard, { width: LATEST_CARD_WIDTH, backgroundColor: c.cardBg, shadowColor: c.cardShadow }]}
-                onPress={() =>
-                  router.push({
-                    pathname: "/campaign/[id]",
-                    params: { id: camp.id },
-                  })
-                }
-              >
-                <View style={styles.latestImageWrap}>
-                  <Image
-                    source={camp.mainImageUrl ? { uri: camp.mainImageUrl } : getCampaignImage(i)}
-                    style={styles.latestImage}
-                    contentFit="cover"
-                    cachePolicy="memory-disk"
-                    recyclingKey={camp.id}
-                    transition={200}
-                    placeholder={{ blurhash: "L6PZfSi_.AyE_3t7t7R**0o#DgR4" }}
-                  />
-                  <Pressable
-                    style={styles.heartBtnSmall}
-                    onPress={(e) => {
-                      e.stopPropagation();
-                      toggleFavorite(camp.id);
-                    }}
-                  >
-                    <Ionicons
-                      name={isFavorite(camp.id) ? "heart" : "heart-outline"}
-                      size={14}
-                      color={isFavorite(camp.id) ? c.green : Colors.white}
-                    />
-                  </Pressable>
-                </View>
-                <Text style={[styles.latestName, { color: c.text }]} numberOfLines={2}>
-                  {camp.title}
-                </Text>
-                <View style={[styles.progressBarSmall, { backgroundColor: c.border }]}>
-                  <View
-                    style={[
-                      styles.progressFillSmall,
-                      { width: `${pct}%`, backgroundColor: c.green },
-                    ]}
-                  />
-                </View>
-                <Text style={[styles.latestPct, { color: c.green }]}>{pct.toFixed(0)}% raised</Text>
-              </Pressable>
-            );
-          })}
+          {latest.map((camp, i) => (
+            <CampaignCard
+              key={camp.id}
+              id={camp.id}
+              title={camp.title}
+              orgName={camp.orgName || categories.find((ct) => ct.id === camp.categoryId)?.name || "Charity"}
+              mainImageUrl={camp.mainImageUrl}
+              raised={camp.raised}
+              goal={camp.goal}
+              index={i}
+              layout="grid"
+              isFavorite={isFavorite(camp.id)}
+              onToggleFavorite={() => toggleFavorite(camp.id)}
+              onPress={() =>
+                router.push({
+                  pathname: "/campaign/[id]",
+                  params: { id: camp.id },
+                })
+              }
+              style={{ width: LATEST_CARD_WIDTH }}
+            />
+          ))}
         </View>
-      </ScrollView>
+        <Pressable
+          style={[styles.showAllCampaignsBtn, { backgroundColor: c.green }]}
+          onPress={() => router.push("/community")}
+          accessibilityRole="button"
+          accessibilityLabel="Show all campaigns"
+        >
+          <Text style={styles.showAllCampaignsText}>Show all campaigns</Text>
+          <Ionicons name="arrow-forward" size={18} color={Colors.white} />
+        </Pressable>
+        </AnimatedEntrance>
+      </Animated.ScrollView>
     </View>
   );
 }
@@ -401,9 +417,18 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: Colors.green,
+    backgroundColor: "rgba(255,255,255,0.18)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(255,255,255,0.32)",
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
+    overflow: "hidden",
+  },
+  avatarImage: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
   },
   avatarText: {
     fontFamily: "SpaceGrotesk_700Bold",
@@ -442,11 +467,20 @@ const styles = StyleSheet.create({
   heroHeaderRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    gap: 12,
+  },
+  heroHeaderText: {
+    flex: 1,
+    minWidth: 0,
   },
   heroGreeting: {
     fontFamily: "SpaceGrotesk_600SemiBold",
     fontSize: 18,
+  },
+  heroName: {
+    fontFamily: "SpaceGrotesk_700Bold",
+    fontSize: 18,
+    marginTop: 2,
   },
   heroSub: {
     fontFamily: "SpaceGrotesk_400Regular",
@@ -566,8 +600,8 @@ const styles = StyleSheet.create({
   },
   featuredRow: {
     paddingBottom: 20,
-    paddingRight: 20,
-    gap: 16,
+    paddingRight: CAMPAIGN_CARD_GAP,
+    gap: CAMPAIGN_CARD_GAP,
   },
   featuredCard: {
     backgroundColor: Colors.white,
@@ -661,6 +695,22 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 14,
   },
+  showAllCampaignsBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    marginTop: 20,
+    marginBottom: 8,
+    borderRadius: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+  },
+  showAllCampaignsText: {
+    fontFamily: "SpaceGrotesk_600SemiBold",
+    fontSize: 15,
+    color: Colors.white,
+  },
   latestCard: {
     backgroundColor: Colors.white,
     borderRadius: 14,
@@ -732,20 +782,18 @@ const styles = StyleSheet.create({
     paddingRight: 12,
     fontFamily: "SpaceGrotesk_400Regular",
   },
-  offlineBanner: {
+  feedLoading: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 6,
-    borderRadius: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    marginBottom: 4,
-    borderWidth: 1,
+    gap: 10,
+    borderRadius: 14,
+    paddingVertical: 16,
+    marginBottom: 8,
   },
-  offlineText: {
+  feedLoadingText: {
     fontFamily: "SpaceGrotesk_500Medium",
-    fontSize: 12,
+    fontSize: 14,
   },
 
   emptyState: {

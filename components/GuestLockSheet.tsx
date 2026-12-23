@@ -24,10 +24,26 @@ export default function GuestLockSheet({
 }: GuestLockSheetProps) {
   const c = useThemeColors();
 
+  const handleCreateAccount = () => {
+    onDismiss();
+    onCreateAccount();
+  };
+
+  const handleSignIn = () => {
+    onDismiss();
+    onSignIn?.();
+  };
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onDismiss}>
-      <Pressable style={[styles.overlay, { backgroundColor: c.modalOverlay }]} onPress={onDismiss}>
-        <Pressable style={[styles.sheet, { backgroundColor: c.cardBg }]} onPress={() => {}}>
+      <View style={styles.overlay}>
+        <Pressable
+          style={[StyleSheet.absoluteFill, { backgroundColor: c.modalOverlay }]}
+          onPress={onDismiss}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+        />
+        <View style={[styles.sheet, { backgroundColor: c.cardBg }]}>
           <View style={[styles.handle, { backgroundColor: c.border }]} />
 
           <View style={[styles.iconWrap, { backgroundColor: c.green + "1A" }]}>
@@ -37,12 +53,12 @@ export default function GuestLockSheet({
           <Text style={[styles.title, { color: c.text }]}>{title}</Text>
           <Text style={[styles.message, { color: c.textMuted }]}>{message}</Text>
 
-          <Pressable style={[styles.primaryBtn, { backgroundColor: c.green }]} onPress={onCreateAccount}>
+          <Pressable style={[styles.primaryBtn, { backgroundColor: c.green }]} onPress={handleCreateAccount}>
             <Text style={styles.primaryBtnText}>Create Account</Text>
           </Pressable>
 
           {onSignIn ? (
-            <Pressable style={[styles.secondaryBtn, { borderColor: c.border }]} onPress={onSignIn}>
+            <Pressable style={[styles.secondaryBtn, { borderColor: c.border }]} onPress={handleSignIn}>
               <Text style={[styles.secondaryBtnText, { color: c.textMuted }]}>Sign in</Text>
             </Pressable>
           ) : null}
@@ -50,8 +66,8 @@ export default function GuestLockSheet({
           <Pressable style={[styles.secondaryBtn, { borderColor: c.border }]} onPress={onDismiss}>
             <Text style={[styles.secondaryBtnText, { color: c.textMuted }]}>Maybe later</Text>
           </Pressable>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -115,6 +131,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: "center",
     borderWidth: 1,
+    marginBottom: 10,
   },
   secondaryBtnText: {
     fontFamily: "SpaceGrotesk_500Medium",

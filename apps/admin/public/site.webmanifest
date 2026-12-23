@@ -5,7 +5,7 @@
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#004010",
+  "theme_color": "#1cbf72",
   "icons": [
     {
       "src": "giveblack-icon.png",

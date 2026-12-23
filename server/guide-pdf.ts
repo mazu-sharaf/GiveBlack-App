@@ -1,7 +1,7 @@
 import PDFDocument from "pdfkit";
 import type { Response } from "express";
 
-const GREEN = "#2D9E6B";
+const GREEN = "#1cbf72";
 const DARK = "#1A1A1A";
 const GRAY = "#555555";
 const LIGHT_BG = "#F5F5F5";

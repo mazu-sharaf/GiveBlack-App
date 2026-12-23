@@ -21,6 +21,7 @@ import { useSafeInsets } from "@/lib/safe-area";
 import { useTheme, useThemeColors } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { getApiUrl } from "@/lib/query-client";
+import { resolveImageUrl } from "@/lib/resolve-image-url";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import Colors from "@/constants/colors";
@@ -196,12 +197,6 @@ export default function SettingsTab() {
     } finally {
       setConnectBusy(false);
     }
-  }
-
-  function resolveImageUrl(url: string | null | undefined): string | undefined {
-    if (!url) return undefined;
-    if (url.startsWith("http://") || url.startsWith("https://")) return url;
-    return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
   }
 
   async function pickProfileImage() {

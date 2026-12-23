@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AdminSidebar } from "./AdminSidebar";
+import { GiveBlackLogo } from "./GiveBlackLogo";
 import { Menu, Search, Bell, LogOut, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,6 +23,7 @@ const routeLabels: Record<string, string> = {
   "/campaigns": "Campaigns",
   "/community-campaigns": "Community Campaigns",
   "/charity-requests": "Charity Requests",
+  "/org-invitations": "Org invitations",
   "/subscriptions": "Subscriptions",
   "/volunteers": "Volunteers",
   "/categories": "Categories",
@@ -114,11 +116,8 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
             <Menu className="h-5 w-5" />
           </Button>
 
-          <div className="min-w-0 flex-1 sm:hidden">
-            <p className="truncate text-sm font-semibold leading-tight text-[#e6ecf0]">{currentLabel}</p>
-            {parentLabel && (
-              <p className="truncate text-[11px] text-[#a7acb1]">{parentLabel}</p>
-            )}
+          <div className="flex min-w-0 flex-1 justify-center px-1 sm:hidden">
+            <GiveBlackLogo />
           </div>
 
           <Breadcrumb className="hidden min-w-0 flex-1 sm:flex">

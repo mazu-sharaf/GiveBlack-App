@@ -11,6 +11,7 @@ import { Progress } from "@/components/ui/progress";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import { getCurrentRole } from "@/lib/admin-auth";
+import { getPublicCampaignShareUrl } from "@/lib/campaign-share-url";
 import {
   ArrowLeft, Save, Pause, Play, XCircle, Upload, Trash2, Plus, Image as ImageIcon,
   Share2, Copy, ExternalLink,
@@ -480,10 +481,8 @@ export default function CampaignDetailPage() {
     ? Math.min(100, (Number(form.raised || 0) / Number(form.goal)) * 100)
     : 0;
 
-  const campaignPublicUrl = (campaignId: string): string => {
-    if (typeof window === "undefined") return "";
-    return `${window.location.origin.replace(/\/$/, "")}/c/${encodeURIComponent(campaignId)}`;
-  };
+  const campaignPublicUrl = (campaignId: string): string =>
+    getPublicCampaignShareUrl(campaignId);
 
   const handleCopyPublicLink = async () => {
     if (!campaign) return;

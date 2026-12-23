@@ -4,6 +4,7 @@ import { db } from "../lib/db.js";
 import { env } from "../config/env.js";
 import { getStripe } from "../services/stripe.js";
 import { stripeId } from "../lib/stripe-ids.js";
+import { stripeCheckoutPaymentFields } from "../lib/stripe-payment-methods.js";
 import {
   checkPaymentRateLimit,
   logPaymentSecurityEvent,
@@ -422,6 +423,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
+      ...(await stripeCheckoutPaymentFields()),
       customer_email: body.donorEmail,
       line_items: [
         {

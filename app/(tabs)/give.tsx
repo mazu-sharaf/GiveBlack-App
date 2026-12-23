@@ -88,7 +88,7 @@ function CampaignCard({ campaign, index }: { campaign: any; index: number }) {
             <OrgAvatar
               imageUrl={campaign.orgImageUrl}
               initials={campaign.orgInitials || "?"}
-              color={campaign.orgImageColor}
+              imageColor={campaign.orgImageColor ?? ""}
               size={20}
             />
             <Text style={[styles.campaignOrg, { color: c.textMuted }]} numberOfLines={1}>

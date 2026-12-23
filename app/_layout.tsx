@@ -13,31 +13,38 @@ import { Ionicons } from "@expo/vector-icons";
 import { ThemeProvider, useTheme } from "@/context/ThemeContext";
 import { AuthProvider } from "@/context/AuthContext";
 import { AppProvider } from "@/context/AppContext";
+import { AppPreloaderProvider, useAppPreloaderState } from "@/context/AppPreloaderContext";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import StripeProviderWrapper from "@/components/StripeProviderWrapper";
 import { NotificationNavigationHandler } from "@/components/NotificationNavigationHandler";
-import { SplashAnimation } from "@/components/SplashAnimation";
+import { AppPreloader } from "@/components/AppPreloader";
+import { AppUpdateGate } from "@/components/AppUpdateGate";
 
-// Hold the native splash until the JS bundle is ready.
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 
-function InnerLayout({ ready }: { ready: boolean }) {
+function InnerLayout() {
   const { isDark, colors: c } = useTheme();
   return (
     <View style={{ flex: 1, backgroundColor: c.background }}>
       <StatusBar style={isDark ? "light" : "dark"} />
-      {ready ? (
-        <>
-          <Stack
-            screenOptions={{
-              headerShown: false,
-              contentStyle: { backgroundColor: c.background },
-            }}
-          />
-          <NotificationNavigationHandler />
-        </>
-      ) : null}
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: c.background },
+          animation: "slide_from_right",
+          animationDuration: 280,
+        }}
+      >
+        <Stack.Screen name="index" options={{ animation: "none" }} />
+        <Stack.Screen name="(tabs)" options={{ animation: "none" }} />
+        <Stack.Screen name="donate/[orgId]" options={{ animation: "slide_from_bottom" }} />
+        <Stack.Screen name="topup" options={{ animation: "slide_from_bottom" }} />
+        <Stack.Screen name="checkout-result" options={{ animation: "fade" }} />
+        <Stack.Screen name="search" options={{ animation: "fade_from_bottom" }} />
+        <Stack.Screen name="community/create" options={{ animation: "slide_from_bottom" }} />
+      </Stack>
+      <NotificationNavigationHandler />
       {__DEV__ && Platform.OS !== "web" && (
         <View
           style={{
@@ -56,45 +63,61 @@ function InnerLayout({ ready }: { ready: boolean }) {
   );
 }
 
+function RootWithPreloader({ fontsLoaded }: { fontsLoaded: boolean }) {
+  const { ready: bootstrapReady, isOnline, isInternetConfirmedOnline, isNetworkChecked } =
+    useAppPreloaderState();
+  const [preloaderDone, setPreloaderDone] = useState(false);
+  const [updateChecksEnabled, setUpdateChecksEnabled] = useState(false);
+  const onPreloaderComplete = useCallback(() => setPreloaderDone(true), []);
+
+  const appReady = fontsLoaded && isNetworkChecked && bootstrapReady;
+  const showPreloader = !preloaderDone;
+
+  useEffect(() => {
+    if (!preloaderDone || !fontsLoaded || !isInternetConfirmedOnline) {
+      setUpdateChecksEnabled(false);
+      return;
+    }
+    const timer = setTimeout(() => setUpdateChecksEnabled(true), 2500);
+    return () => clearTimeout(timer);
+  }, [preloaderDone, fontsLoaded, isInternetConfirmedOnline]);
+
+  return (
+    <SafeAreaProvider>
+      {fontsLoaded ? <InnerLayout /> : <View style={{ flex: 1 }} />}
+      {showPreloader && (
+        <AppPreloader
+          appReady={appReady}
+          isOnline={isOnline}
+          isNetworkChecked={isNetworkChecked}
+          onComplete={onPreloaderComplete}
+        />
+      )}
+      <AppUpdateGate enabled={updateChecksEnabled} />
+    </SafeAreaProvider>
+  );
+}
+
 export default function RootLayout() {
   const [fontsLoaded] = useFonts({
     SpaceGrotesk_400Regular,
     SpaceGrotesk_500Medium,
     SpaceGrotesk_600SemiBold,
     SpaceGrotesk_700Bold,
-    ...Ionicons.font,
   });
 
-  const [splashDone, setSplashDone] = useState(false);
-  const onSplashComplete = useCallback(() => setSplashDone(true), []);
-
-  useEffect(() => {
-    if (!fontsLoaded) return;
-    // Dismiss the native splash instantly so our JS animation is the
-    // only thing shown. This prevents the Android double-logo issue
-    // where the native splash icon overlaps our animated overlay.
-    void SplashScreen.hideAsync().catch(() => {});
-  }, [fontsLoaded]);
-
-  // Render nothing until fonts are ready — native splash covers this gap.
-  if (!fontsLoaded) return null;
+  useFonts(Ionicons.font);
 
   return (
     <ThemeProvider>
       <AuthProvider>
-        <AppProvider>
-          <StripeProviderWrapper>
-            <SafeAreaProvider>
-              {/* InnerLayout only renders the Stack once splash is done.
-                  Contexts above mount immediately so auth/session/data
-                  preload in the background while the splash plays. */}
-              <InnerLayout ready={splashDone} />
-              {!splashDone && (
-                <SplashAnimation onComplete={onSplashComplete} />
-              )}
-            </SafeAreaProvider>
-          </StripeProviderWrapper>
-        </AppProvider>
+        <AppPreloaderProvider>
+          <AppProvider>
+            <StripeProviderWrapper>
+              <RootWithPreloader fontsLoaded={fontsLoaded} />
+            </StripeProviderWrapper>
+          </AppProvider>
+        </AppPreloaderProvider>
       </AuthProvider>
     </ThemeProvider>
   );

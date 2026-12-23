@@ -5,7 +5,7 @@
 
 ### Test Credentials
 - **Email**: `admin@giveblackapp.com`
-- **Password**: `Admin@123`
+- **Password**: `<removed: sign in with Google or an email code>`
 
 ---
 
@@ -255,7 +255,7 @@ VITE_API_URL=https://giveblackapp.com/app
 ## 🎯 Quick Start
 
 1. **Login**: https://giveblackapp.com/admin/
-2. **Credentials**: `admin@giveblackapp.com` / `Admin@123`
+2. **Credentials**: `admin@giveblackapp.com` / `<removed: sign in with Google or an email code>`
 3. **Test flow**:
    - View dashboard
    - Click "Campaigns"

@@ -135,7 +135,7 @@ JWT_ACCESS_TTL=15m
 JWT_REFRESH_TTL_DAYS=30
 
 CORS_ORIGINS=$CORS_ORIGINS_VALUE
-ADMIN_BOOTSTRAP_PASSWORD=Admin@123
+ADMIN_BOOTSTRAP_PASSWORD=
 
 EXPO_PUBLIC_DOMAIN=$DOMAIN
 EXPO_PUBLIC_API_URL=https://$DOMAIN/app
@@ -150,7 +150,7 @@ ADMIN_PANEL_URL=$ADMIN_PANEL_URL_VALUE
 # AWS_REGION=us-east-1
 # AWS_ACCESS_KEY_ID=AKIA...
 # AWS_SECRET_ACCESS_KEY=...
-# SES_FROM_EMAIL=support@giveblackapp.com
+# SES_FROM_EMAIL=info@giveblackapp.com
 
 # Expo push notifications (optional)
 # EXPO_ACCESS_TOKEN=expo-token-here
@@ -176,7 +176,7 @@ bash scripts/production-build.sh
 print_step "Initializing database schema and seed data"
 
 DATABASE_URL="$DATABASE_URL" \
-ADMIN_BOOTSTRAP_PASSWORD="${ADMIN_BOOTSTRAP_PASSWORD:-Admin@123}" \
+ADMIN_BOOTSTRAP_PASSWORD="${ADMIN_BOOTSTRAP_PASSWORD:-}" \
 node apps/api/scripts/init-db.mjs
 
 sudo -u postgres psql -d "$DB_NAME" -c "
@@ -308,7 +308,7 @@ echo "  Admin:   https://$DOMAIN/admin/"
 echo ""
 echo "  Admin Login:"
 echo "    Email:    admin@giveblackapp.com"
-echo "    Password: Admin@123"
+echo "    Sign in with Google or an email code"
 echo ""
 echo "  Verify with:"
 echo "    curl https://$DOMAIN/app/api/organizations"

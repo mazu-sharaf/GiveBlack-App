@@ -76,7 +76,11 @@ const start = async () => {
 
     const { isEmailConfigured } = await import("./services/email.js");
     if (isEmailConfigured()) {
+      const devCopy = String(env.EMAIL_DEV_COPY || "").trim();
       app.log.info(`[email] SES transactional email enabled (sender=${(env.SES_FROM_EMAIL || "").trim()})`);
+      if (devCopy) {
+        app.log.info(`[email] EMAIL_DEV_COPY active — BCC on all outbound mail: ${devCopy}`);
+      }
     } else {
       app.log.warn(
         "[email] AWS SES not configured: set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and SES_FROM_EMAIL in repo root .env, then restart the API (pm2 restart giveblack-api)."

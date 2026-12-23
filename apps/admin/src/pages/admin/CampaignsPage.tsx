@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { Search, Megaphone, Plus, Share2, Copy, ExternalLink, Trash2, Star } from "lucide-react";
 import { format } from "date-fns";
 import { getCurrentRole } from "@/lib/admin-auth";
+import { getPublicCampaignShareUrl } from "@/lib/campaign-share-url";
 
 interface Row {
   id: string;
@@ -87,10 +88,8 @@ export default function CampaignsPage() {
     });
   }, [rows, search]);
 
-  const campaignPublicUrl = (campaignId: string): string => {
-    if (typeof window === "undefined") return "";
-    return `${window.location.origin.replace(/\/$/, "")}/c/${encodeURIComponent(campaignId)}`;
-  };
+  const campaignPublicUrl = (campaignId: string): string =>
+    getPublicCampaignShareUrl(campaignId);
 
   const handleCopy = async (e: React.MouseEvent, campaignId: string) => {
     e.stopPropagation();

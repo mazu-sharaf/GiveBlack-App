@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { db } from "../lib/db.js";
@@ -19,7 +19,17 @@ import {
   syncOrganizationRaisedFromSucceededDonations,
 } from "../lib/org-payout-hold.js";
 import { stripeId } from "../lib/stripe-ids.js";
+import { stripeCheckoutPaymentFields, stripePaymentIntentPaymentFields, stripeSubscriptionCheckoutPaymentFields, stripeSubscriptionPaymentIntentFields, stripeSubscriptionPaymentSettings } from "../lib/stripe-payment-methods.js";
 import { TIER_LIMITS } from "../lib/tier-limits.js";
+import { resolveOrgForCharityUser } from "../lib/charity-org.js";
+import {
+  growthTrialDaysConfigured,
+  isGrowthTrialEligible,
+  isSubscriptionTrialEligible,
+  resolveGrowthTrialPeriodDays,
+  resolveSubscriptionTrialPeriodDays,
+  subscriptionTrialDaysConfigured,
+} from "../lib/subscription-trial.js";
 import { maybeNotifyOrgSubscriptionPlanUpgrade, notifyDonationFromPaymentIntent } from "../services/user-push.js";
 import {
   checkPaymentRateLimit,
@@ -33,6 +43,12 @@ import {
   verifyDonationSessionToken,
   verifyTurnstileToken,
 } from "../lib/payment-security.js";
+import { applyDonationFromSucceededPaymentIntent } from "../lib/apply-donation-success.js";
+import {
+  FinalizeCheckoutDonationError,
+  finalizeDonationFromCheckoutSession,
+} from "../lib/finalize-checkout-donation.js";
+import { sendGuestDonationReceiptEmail } from "../lib/donation-receipt-email.js";
 
 export { TIER_LIMITS };
 
@@ -234,8 +250,8 @@ async function upsertOrgSubscriptionFromStripe(
         -- Manual admin removal sets canceled_at. If the row is manually canceled,
         -- do not let Stripe "active" updates re-enable the entitlement.
         tier = case
-          when excluded.status in ('active', 'trialing') and org_subscriptions.canceled_at is null then excluded.tier
-          else org_subscriptions.tier
+          when org_subscriptions.canceled_at is not null and excluded.status in ('active', 'trialing') then org_subscriptions.tier
+          else excluded.tier
         end,
         -- Always reflect Stripe status so charity + admin UIs stay in sync.
         -- Entitlement gating (if any) should be handled at the feature-check layer.
@@ -286,6 +302,7 @@ const fundCodeFields = {
   participantId: z.string().uuid().optional(),
   endowmentOptIn: z.boolean().optional().default(false),
   endowmentPct: z.coerce.number().min(0).max(100).optional().default(1),
+  isAnonymous: z.boolean().optional().default(false),
 };
 
 const createIntentSchema = z.object({
@@ -306,6 +323,30 @@ function resolveFundCodeInput(body: {
   return body.organizationalCode || body.educationPartnerCode;
 }
 
+/** Rejects donations to missing, mismatched, paused or completed campaigns. Sends the reply when invalid. */
+async function assertCampaignAcceptsDonations(
+  reply: FastifyReply,
+  orgId: string,
+  campaignId?: string | null
+): Promise<boolean> {
+  if (!campaignId) return true;
+  const res = await db.query(`select status, organization_id from campaigns where id = $1`, [campaignId]);
+  const camp = res.rows[0] as { status: string; organization_id: string } | undefined;
+  if (!camp) {
+    reply.code(404).send({ error: "Campaign not found" });
+    return false;
+  }
+  if (camp.organization_id !== orgId) {
+    reply.code(400).send({ error: "Campaign does not belong to this organization" });
+    return false;
+  }
+  if (camp.status !== "active") {
+    reply.code(400).send({ error: "This campaign is not accepting donations" });
+    return false;
+  }
+  return true;
+}
+
 async function insertPendingDonation(input: {
   orgId: string;
   campaignId?: string | null;
@@ -324,6 +365,7 @@ async function insertPendingDonation(input: {
   reinvestPct?: number;
   endowmentOptIn?: boolean;
   endowmentPct?: number;
+  isAnonymous?: boolean;
 }) {
   const reinvestPct = input.reinvestPct ?? 5;
   const endowmentPct = input.endowmentPct ?? 1;
@@ -358,6 +400,7 @@ async function insertPendingDonation(input: {
         prepared,
         reinvestOptIn: input.reinvestOptIn ?? false,
         endowmentOptIn: input.endowmentOptIn ?? false,
+        isAnonymous: input.isAnonymous ?? false,
       },
       reinvestPct,
       endowmentPct
@@ -452,6 +495,10 @@ const guestDonateCheckoutSchema = z.object({
   donationSessionToken: z.string().optional(),
 });
 
+const syncCheckoutSessionSchema = z.object({
+  session_id: z.string().min(1),
+});
+
 const portalSchema = z.object({
   org_id: z.string().min(1),
   return_url: z.string().url().optional(),
@@ -528,6 +575,28 @@ export const stripeRoutes: FastifyPluginAsync = async (app) => {
     return customer.id;
   }
 
+  async function ensureOrgStripeCustomerStored(orgId: string, customerId: string): Promise<void> {
+    const subRes = await db.query(
+      "select id, stripe_customer_id from org_subscriptions where org_id = $1 order by created_at desc limit 1",
+      [orgId]
+    );
+    const row = subRes.rows[0] as { id: string; stripe_customer_id?: string | null } | undefined;
+    if (row?.id) {
+      if (!row.stripe_customer_id) {
+        await db.query(
+          "update org_subscriptions set stripe_customer_id = $2, updated_at = now() where id = $1",
+          [row.id, customerId]
+        );
+      }
+      return;
+    }
+    await db.query(
+      `insert into org_subscriptions (org_id, tier, status, stripe_customer_id, updated_at)
+       values ($1, 'free', 'active', $2, now())`,
+      [orgId, customerId]
+    );
+  }
+
   async function getOrCreateOrgStripeCustomer(
     stripe: ReturnType<typeof getStripe>,
     orgId: string,
@@ -556,6 +625,7 @@ export const stripeRoutes: FastifyPluginAsync = async (app) => {
       email: orgEmail || undefined,
       metadata: { org_id: orgId },
     });
+    await ensureOrgStripeCustomerStored(orgId, customer.id);
     return customer.id;
   }
 
@@ -646,9 +716,15 @@ export const stripeRoutes: FastifyPluginAsync = async (app) => {
       amount: body.amount,
     }, { strict: true })) return;
 
-    const turnstile = await verifyTurnstileToken({ token: body.turnstileToken, ip, logger: request.log });
-    if (!turnstile.ok) {
-      return reply.code(403).send({ error: turnstile.reason || "Bot verification failed." });
+    const skipTurnstile = body.source === "campaign_page";
+    let turnstile: { ok: boolean; reason?: string; bypassed?: boolean };
+    if (skipTurnstile) {
+      turnstile = { ok: true, bypassed: true };
+    } else {
+      turnstile = await verifyTurnstileToken({ token: body.turnstileToken, ip, logger: request.log });
+      if (!turnstile.ok) {
+        return reply.code(403).send({ error: turnstile.reason || "Bot verification failed." });
+      }
     }
 
     const session = createDonationSessionToken({
@@ -686,7 +762,7 @@ export const stripeRoutes: FastifyPluginAsync = async (app) => {
     if (!siteKey && !(env.NODE_ENV !== "production" && env.CLOUDFLARE_TURNSTILE_DEV_BYPASS === "1")) {
       return reply.type("text/html").send("<p>Bot protection is not configured. Please contact support.</p>");
     }
-    return reply.type("text/html").send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Verify donation</title><style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;padding:24px;background:#f8fafc;color:#111827}.card{max-width:420px;margin:40px auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 10px 30px rgba(15,23,42,.12)}button,.btn{display:inline-block;border:0;border-radius:12px;background:#059669;color:#fff;padding:12px 16px;font-weight:700;text-decoration:none}.muted{color:#64748b;font-size:14px;line-height:1.4}.err{color:#b91c1c;margin-top:12px}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}#widget{min-height:70px;margin-top:16px}</style></head><body><div class="card"><h1>Security check</h1><p>Please complete this quick check before continuing to payment.</p><div id="widget"></div><p id="loading" class="muted">Loading verification...</p><p id="err" class="err"></p><div id="fallback" style="display:none"><p class="muted">If the verification box does not appear, open this page in Safari and continue there.</p><div class="actions"><a class="btn" href="" id="safariLink" target="_blank" rel="noopener">Open in Safari</a><button id="retryBtn" type="button">Retry</button></div></div>${siteKey ? "" : '<button id="devBtn" type="button">Continue in development</button>'}</div><script>
+    return reply.type("text/html").send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Verify donation</title><style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;padding:24px;background:#f8fafc;color:#111827}.card{max-width:420px;margin:40px auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 10px 30px rgba(15,23,42,.12)}button,.btn{display:inline-block;border:0;border-radius:12px;background:#1cbf72;color:#fff;padding:12px 16px;font-weight:700;text-decoration:none}.muted{color:#64748b;font-size:14px;line-height:1.4}.err{color:#b91c1c;margin-top:12px}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}#widget{min-height:70px;margin-top:16px}</style></head><body><div class="card"><h1>Security check</h1><p>Please complete this quick check before continuing to payment.</p><div id="widget"></div><p id="loading" class="muted">Loading verification...</p><p id="err" class="err"></p><div id="fallback" style="display:none"><p class="muted">If the verification box does not appear, open this page in Safari and continue there.</p><div class="actions"><a class="btn" href="" id="safariLink" target="_blank" rel="noopener">Open in Safari</a><button id="retryBtn" type="button">Retry</button></div></div>${siteKey ? "" : '<button id="devBtn" type="button">Continue in development</button>'}</div><script>
 const payload=${JSON.stringify(payload)};
 const returnUrl=${JSON.stringify(returnUrl)};
 const siteKey=${JSON.stringify(siteKey)};
@@ -759,22 +835,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
 
       const customerId = await getOrCreateStripeCustomer(stripe, user.sub);
 
-      if (body.campaignId) {
-        const campRes = await db.query(
-          `select status, organization_id from campaigns where id = $1`,
-          [body.campaignId]
-        );
-        const camp = campRes.rows[0] as { status: string; organization_id: string } | undefined;
-        if (!camp) {
-          return reply.code(404).send({ error: "Campaign not found" });
-        }
-        if (camp.organization_id !== body.orgId) {
-          return reply.code(400).send({ error: "Campaign does not belong to this organization" });
-        }
-        if (camp.status !== "active") {
-          return reply.code(400).send({ error: "This campaign is not accepting donations" });
-        }
-      }
+      if (!(await assertCampaignAcceptsDonations(reply, body.orgId, body.campaignId))) return;
 
       const reinvestOptIn = body.reinvestOptIn ?? false;
       const reinvestPct = body.reinvestPct ?? 5;
@@ -807,7 +868,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
         amount: Math.round(body.amount * 100),
         currency: body.currency,
         customer: customerId,
-        payment_method_types: ["card"],
+        ...(await stripePaymentIntentPaymentFields()),
         setup_future_usage: "on_session",
         metadata: {
           orgId: body.orgId,
@@ -824,6 +885,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
             ip: paymentClientIp(request),
           }),
           ...fundSliceMetadata(prepared, { reinvestPct, endowmentPct }),
+          isAnonymous: body.isAnonymous ? "true" : "false",
         },
       };
 
@@ -835,6 +897,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       );
 
       const { donationId: donationRowId } = await insertPendingDonation({
+        isAnonymous: body.isAnonymous,
         orgId: body.orgId,
         campaignId: body.campaignId || null,
         userId: user.sub,
@@ -889,6 +952,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       const stripe = requireStripe(reply);
       if (!stripe) return;
       if (!assertPaymentRateLimit(request, reply, "donate-checkout", { userId: user.sub, amount: body.amount })) return;
+      if (!(await assertCampaignAcceptsDonations(reply, body.orgId, body.campaignId))) return;
 
       const customerId = await getOrCreateStripeCustomer(stripe, user.sub);
 
@@ -959,11 +1023,13 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
           ip: paymentClientIp(request),
         }),
         ...fundSliceMetadata(prepared, { reinvestPct, endowmentPct }),
+          isAnonymous: body.isAnonymous ? "true" : "false",
       };
 
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
         customer: customerId,
+        ...(await stripeCheckoutPaymentFields()),
         line_items: [
           {
             price_data: {
@@ -998,6 +1064,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       }
 
       const { donationId: donationRowIdCheckout } = await insertPendingDonation({
+        isAnonymous: body.isAnonymous,
         orgId: body.orgId,
         campaignId: body.campaignId || null,
         userId: user.sub,
@@ -1148,7 +1215,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     if (sessionId && env.STRIPE_SECRET_KEY) {
       try {
         const stripe = getStripe();
-        const fin = await finalizeDonationFromCheckoutSession(stripe, sessionId);
+        const fin = await finalizeDonationFromCheckoutSession(stripe, sessionId, app.log);
         notifyDonationFromPaymentIntent(fin.paymentIntentId).catch((err) => {
           request.log.error({ err }, "notifyDonationFromPaymentIntent checkout-success");
         });
@@ -1178,7 +1245,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
   .icon{font-size:64px;margin-bottom:16px;}
   h1{font-size:24px;margin-bottom:8px;}
   p{color:#999;font-size:16px;margin-bottom:20px;line-height:1.5;}
-  .btn{display:inline-block;background:#059669;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
+  .btn{display:inline-block;background:#1cbf72;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
   .hint{color:#555;font-size:13px;margin-top:16px;}
 </style>
 <script>window.location.href=${JSON.stringify(deepLink)};</script>
@@ -1211,7 +1278,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
   .icon{font-size:64px;margin-bottom:16px;}
   h1{font-size:24px;margin-bottom:8px;}
   p{color:#999;font-size:16px;margin-bottom:20px;line-height:1.5;}
-  .btn{display:inline-block;background:#059669;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
+  .btn{display:inline-block;background:#1cbf72;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
   .hint{color:#555;font-size:13px;margin-top:16px;}
 </style>
 <script>window.location.href=${JSON.stringify(deepLink)};</script>
@@ -1236,7 +1303,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     if (sessionId && env.STRIPE_SECRET_KEY) {
       try {
         const stripe = getStripe();
-        const fin = await finalizeDonationFromCheckoutSession(stripe, sessionId);
+        const fin = await finalizeDonationFromCheckoutSession(stripe, sessionId, app.log);
         notifyDonationFromPaymentIntent(fin.paymentIntentId).catch((err) => {
           request.log.error({ err }, "notifyDonationFromPaymentIntent payment/success");
         });
@@ -1265,7 +1332,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
   .icon{font-size:64px;margin-bottom:16px;}
   h1{font-size:24px;margin-bottom:8px;}
   p{color:#999;font-size:16px;margin-bottom:20px;line-height:1.5;}
-  .btn{display:inline-block;background:#2D9E6B;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
+  .btn{display:inline-block;background:#1cbf72;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
   .hint{color:#555;font-size:13px;margin-top:16px;}
 </style>
 <script>window.location.replace(${JSON.stringify(deepLink)});</script>
@@ -1299,7 +1366,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
   .icon{font-size:64px;margin-bottom:16px;}
   h1{font-size:24px;margin-bottom:8px;}
   p{color:#999;font-size:16px;margin-bottom:20px;line-height:1.5;}
-  .btn{display:inline-block;background:#2D9E6B;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
+  .btn{display:inline-block;background:#1cbf72;color:#fff;padding:14px 32px;border-radius:12px;font-size:16px;text-decoration:none;font-weight:600;}
   .hint{color:#555;font-size:13px;margin-top:16px;}
 </style>
 <script>window.location.replace(${JSON.stringify(deepLink)});</script>
@@ -1335,7 +1402,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
           .icon { font-size: 64px; margin-bottom: 16px; }
           h1 { font-size: 24px; margin-bottom: 8px; }
           p { color: #999; font-size: 16px; margin-bottom: 24px; }
-          .btn { background: #059669; color: #fff; border: none; padding: 14px 32px; border-radius: 12px; font-size: 16px; cursor: pointer; text-decoration: none; display: inline-block; margin-top: 8px; }
+          .btn { background: #1cbf72; color: #fff; border: none; padding: 14px 32px; border-radius: 12px; font-size: 16px; cursor: pointer; text-decoration: none; display: inline-block; margin-top: 8px; }
         </style>
         </head><body>
           <div class="card">
@@ -1383,7 +1450,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
               [piId, sessionId]
             );
             const piObj = await stripe.paymentIntents.retrieve(piId);
-            await applyDonationFromSucceededPaymentIntent(client, piObj as unknown as Record<string, unknown>);
+            await applyDonation(client, piObj as unknown as Record<string, unknown>);
             await client.query("COMMIT");
             guestFinalizeOk = true;
           } catch (e) {
@@ -1395,36 +1462,14 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
           if (guestFinalizeOk) guestNotifyPaymentIntentId = piId;
 
           if (wasPending && guestEmailForReceipt && md.orgId) {
-            try {
-              const orgRes = await db.query("select name from organizations where id = $1", [md.orgId]);
-              orgNameForReceipt = (orgRes.rows[0] as Record<string, unknown> | undefined)?.name as string || null;
-              amountForReceipt = session.amount_total ? session.amount_total / 100 : null;
-
-              if (orgNameForReceipt && amountForReceipt !== null) {
-                const { sendEmail } = await import("../services/email.js");
-                const { emailLayout, ctaButton } = await import("../services/email-template.js");
-                const amountStr = `$${amountForReceipt.toFixed(2)}`;
-                const content = `
-                  <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Thank You for Your Donation!</h2>
-                  <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Your donation of <strong style="color:#059669;">${amountStr}</strong> to <strong>${orgNameForReceipt}</strong> has been received.</p>
-                  <div style="background:#1a1a1a;border:1px solid #222222;border-radius:12px;padding:24px;margin-bottom:24px;">
-                    <p style="color:#999999;margin:0 0 8px 0;font-size:13px;text-transform:uppercase;letter-spacing:0.5px;">Donation Summary</p>
-                    <p style="color:#ffffff;margin:0 0 4px 0;font-size:16px;"><strong>Organization:</strong> ${orgNameForReceipt}</p>
-                    <p style="color:#ffffff;margin:0;font-size:16px;"><strong>Amount:</strong> ${amountStr}</p>
-                  </div>
-                  <p style="color:#cccccc;margin:0 0 24px 0;font-size:15px;">Want to track your donations and access exclusive donor features? Create a free GiveBlack account.</p>
-                  ${ctaButton("https://giveblackapp.com", "Create Free Account")}
-                  <p style="color:#999999;margin:24px 0 0 0;font-size:13px;">Thank you for making a difference in your community.</p>
-                `;
-                await sendEmail({
-                  to: guestEmailForReceipt,
-                  subject: `Your donation to ${orgNameForReceipt} - Receipt`,
-                  html: emailLayout(content),
-                  tags: ["giveblack", "donation-receipt", "guest"],
-                });
-              }
-            } catch (emailErr) {
-              request.log.error({ err: emailErr }, "guest-checkout-success: receipt email failed");
+            const amountForReceipt = session.amount_total ? session.amount_total / 100 : null;
+            if (amountForReceipt !== null) {
+              await sendGuestDonationReceiptEmail({
+                to: guestEmailForReceipt,
+                orgId: md.orgId,
+                amount: amountForReceipt,
+                logger: request.log,
+              });
             }
           }
         }
@@ -1448,15 +1493,15 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       <style>
         body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #0a0a0a; color: #fff; }
         .card { text-align: center; padding: 40px; max-width: 480px; width: 100%; box-sizing: border-box; }
-        .icon { font-size: 64px; margin-bottom: 16px; color: #059669; }
+        .icon { font-size: 64px; margin-bottom: 16px; color: #1cbf72; }
         h1 { font-size: 24px; margin-bottom: 8px; }
         p { color: #999; font-size: 16px; margin-bottom: 16px; }
-        .highlight { color: #059669; }
+        .highlight { color: #1cbf72; }
         .divider { border: none; border-top: 1px solid #222; margin: 24px 0; }
         .upsell { background: #111; border: 1px solid #222; border-radius: 16px; padding: 24px; margin-bottom: 24px; }
         .upsell h2 { font-size: 18px; margin: 0 0 8px 0; color: #fff; }
         .upsell p { color: #999; font-size: 14px; margin: 0 0 16px 0; }
-        .btn { background: #059669; color: #fff; border: none; padding: 14px 32px; border-radius: 12px; font-size: 16px; cursor: pointer; text-decoration: none; display: inline-block; font-weight: 600; }
+        .btn { background: #1cbf72; color: #fff; border: none; padding: 14px 32px; border-radius: 12px; font-size: 16px; cursor: pointer; text-decoration: none; display: inline-block; font-weight: 600; }
       </style>
       </head><body>
         <div class="card">
@@ -1490,7 +1535,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
         amount: Math.round(body.amount * 100),
         currency: body.currency,
         customer: customerId,
-        payment_method_types: ["card"],
+        ...(await stripePaymentIntentPaymentFields()),
         metadata: {
           userId: user.sub,
           type: "wallet_topup",
@@ -1534,6 +1579,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
         customer: customerId,
+        ...(await stripeCheckoutPaymentFields()),
         line_items: [
           {
             price_data: {
@@ -1654,24 +1700,29 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       org.name as string,
       (org.contact_email as string) || null
     );
+    await ensureOrgStripeCustomerStored(body.org_id, customerId);
 
     const priceId = priceIdForTier(body.tier);
+    const trialPeriodDays = await resolveGrowthTrialPeriodDays(body.org_id, body.tier);
     const successUrl = body.success_url || `${request.headers.origin || request.headers.referer || "https://giveblackapp.com"}/subscription-success?session_id={CHECKOUT_SESSION_ID}`;
     const cancelUrl = body.cancel_url || `${request.headers.origin || request.headers.referer || "https://giveblackapp.com"}/subscription-cancel`;
 
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       customer: customerId,
+      ...stripeSubscriptionCheckoutPaymentFields(),
       line_items: [{ price: priceId, quantity: 1 }],
       success_url: successUrl,
       cancel_url: cancelUrl,
+      payment_method_collection: "always",
       metadata: { org_id: body.org_id, tier: body.tier },
       subscription_data: {
         metadata: { org_id: body.org_id, tier: body.tier },
+        ...(trialPeriodDays ? { trial_period_days: trialPeriodDays } : {}),
       },
     });
 
-    return { url: session.url, sessionId: session.id };
+    return { url: session.url, sessionId: session.id, trial_days: trialPeriodDays ?? null };
   });
 
   app.post("/api/subscriptions/create-native-intent", { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -1701,7 +1752,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       "select stripe_subscription_id from org_subscriptions where org_id = $1 order by created_at desc limit 1",
       [body.org_id]
     );
-    const existingSubscriptionId =
+    let existingSubscriptionId =
       (subRes.rows[0] as Record<string, unknown> | undefined)?.stripe_subscription_id as string | null;
     const customerId = await getOrCreateOrgStripeCustomer(
       stripe,
@@ -1709,25 +1760,34 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       org.name as string,
       (org.contact_email as string) || null
     );
+    await ensureOrgStripeCustomerStored(body.org_id, customerId);
 
     const priceId = priceIdForTier(body.tier);
+    const trialPeriodDays = await resolveGrowthTrialPeriodDays(body.org_id, body.tier);
     let stripeSubscription: any = null;
 
     if (existingSubscriptionId) {
       try {
         const existing = await stripe.subscriptions.retrieve(existingSubscriptionId);
-        const existingItemId = existing.items?.data?.[0]?.id as string | undefined;
-        if (existingItemId) {
-          stripeSubscription = await stripe.subscriptions.update(existingSubscriptionId, {
-            items: [{ id: existingItemId, price: priceId }],
-            payment_behavior: "default_incomplete",
-            proration_behavior: "always_invoice",
-            metadata: { org_id: body.org_id, tier: body.tier },
-            expand: ["latest_invoice.payment_intent"],
-          });
+        const existingStatus = String(existing.status || "");
+        if (existingStatus === "canceled" || existingStatus === "incomplete_expired") {
+          existingSubscriptionId = null;
+        } else {
+          const existingItemId = existing.items?.data?.[0]?.id as string | undefined;
+          if (existingItemId) {
+            stripeSubscription = await stripe.subscriptions.update(existingSubscriptionId, {
+              items: [{ id: existingItemId, price: priceId }],
+              payment_behavior: "default_incomplete",
+              proration_behavior: "always_invoice",
+              metadata: { org_id: body.org_id, tier: body.tier },
+              ...stripeSubscriptionPaymentSettings(),
+              expand: ["latest_invoice.payment_intent"],
+            });
+          }
         }
       } catch {
         stripeSubscription = null;
+        existingSubscriptionId = null;
       }
     }
 
@@ -1735,10 +1795,13 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       stripeSubscription = await stripe.subscriptions.create({
         customer: customerId,
         items: [{ price: priceId }],
-        payment_behavior: "default_incomplete",
-        payment_settings: {
-          save_default_payment_method: "on_subscription",
-        },
+        ...(trialPeriodDays
+          ? {
+              trial_period_days: trialPeriodDays,
+              trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
+            }
+          : { payment_behavior: "default_incomplete" }),
+        ...stripeSubscriptionPaymentSettings(),
         metadata: { org_id: body.org_id, tier: body.tier },
         expand: ["latest_invoice.payment_intent"],
       });
@@ -1783,7 +1846,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       const setupIntent = await stripe.setupIntents.create({
         customer: customerId,
         usage: "off_session",
-        automatic_payment_methods: { enabled: true },
+        ...stripeSubscriptionPaymentIntentFields(),
         metadata: {
           org_id: body.org_id,
           tier: body.tier,
@@ -1807,6 +1870,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       requiresPayment: Boolean(clientSecret || setupIntentClientSecret),
       status: stripeSubscription.status as string,
       tier: body.tier,
+      trial_days: trialPeriodDays ?? null,
     };
   });
 
@@ -1926,6 +1990,97 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     };
   });
 
+  app.post("/api/subscriptions/sync-checkout-session", { preHandler: [app.authenticate] }, async (request, reply) => {
+    const body = syncCheckoutSessionSchema.parse(request.body);
+    const user = request.user as { sub: string };
+    const stripe = requireStripe(reply);
+    if (!stripe) return;
+
+    let session: Record<string, unknown>;
+    try {
+      session = (await stripe.checkout.sessions.retrieve(body.session_id, {
+        expand: ["subscription.latest_invoice.payment_intent"],
+      })) as unknown as Record<string, unknown>;
+    } catch {
+      return reply.code(404).send({ error: "Checkout session not found" });
+    }
+
+    if (session.mode !== "subscription") {
+      return reply.code(400).send({ error: "Not a subscription checkout session" });
+    }
+
+    const metadata = (session.metadata || {}) as Record<string, string>;
+    const orgId = metadata.org_id;
+    if (!orgId) return reply.code(400).send({ error: "Missing organization on checkout session" });
+
+    const orgRes = await db.query("select id, name, contact_email from organizations where id = $1", [orgId]);
+    const org = orgRes.rows[0] as Record<string, unknown> | undefined;
+    if (!org) return reply.code(404).send({ error: "Organization not found" });
+
+    const userRes = await db.query("select email, role from users where id = $1", [user.sub]);
+    const callerUser = userRes.rows[0] as { email: string; role: string } | undefined;
+    if (!callerUser) return reply.code(401).send({ error: "User not found" });
+    const isAdmin = callerUser.role === "admin";
+    const isOrgOwner = await userOwnsOrganization(user.sub, callerUser.email, org);
+    if (!isAdmin && !isOrgOwner) {
+      return reply.code(403).send({ error: "You are not authorized to manage billing for this organization" });
+    }
+
+    const rawSub = session.subscription;
+    const subscriptionId =
+      typeof rawSub === "string"
+        ? rawSub
+        : rawSub && typeof rawSub === "object" && rawSub !== null && "id" in rawSub
+          ? String((rawSub as { id: string }).id)
+          : "";
+    if (!subscriptionId) {
+      return reply.code(400).send({ error: "Subscription not ready yet. Please refresh in a moment." });
+    }
+
+    const customerId = typeof session.customer === "string" ? session.customer : null;
+    if (customerId) await ensureOrgStripeCustomerStored(orgId, customerId);
+
+    const subAsRecord =
+      rawSub && typeof rawSub === "object" && rawSub !== null && "status" in rawSub
+        ? (rawSub as Record<string, unknown>)
+        : ((await stripe.subscriptions.retrieve(subscriptionId, {
+            expand: ["latest_invoice.payment_intent"],
+          })) as unknown as Record<string, unknown>);
+    applySubscriptionPaidHeuristic(subAsRecord);
+    const saved = await upsertOrgSubscriptionFromStripe(subAsRecord, orgId);
+
+    return {
+      org_id: saved.orgId,
+      subscription: {
+        id: saved.subscriptionId,
+        tier: saved.tier,
+        status: saved.status,
+        current_period_end: saved.currentPeriodEnd,
+        cancel_at_period_end: saved.cancelAtPeriodEnd,
+      },
+    };
+  });
+
+  async function cancelOrgStripeSubscription(
+    stripe: ReturnType<typeof getStripe>,
+    subscriptionId: string,
+    orgId: string
+  ): Promise<{ saved: Awaited<ReturnType<typeof upsertOrgSubscriptionFromStripe>>; canceledImmediately: boolean }> {
+    const existing = await stripe.subscriptions.retrieve(subscriptionId);
+    const status = String(existing.status || "");
+    let updated: Awaited<ReturnType<typeof stripe.subscriptions.retrieve>>;
+
+    // During free trial: cancel immediately so Stripe never creates a paid invoice.
+    if (status === "trialing") {
+      updated = await stripe.subscriptions.cancel(subscriptionId);
+    } else {
+      updated = await stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: true });
+    }
+
+    const saved = await upsertOrgSubscriptionFromStripe(updated as unknown as Record<string, unknown>, orgId);
+    return { saved, canceledImmediately: status === "trialing" };
+  }
+
   app.post("/api/subscriptions/cancel-native", { preHandler: [app.authenticate] }, async (request, reply) => {
     const body = syncSubscriptionSchema.parse(request.body);
     const user = request.user as { sub: string };
@@ -1958,10 +2113,11 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     }
     if (!subscriptionId) return reply.code(400).send({ error: "No subscription found for this organization" });
 
-    const updated = await stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: true });
-    const saved = await upsertOrgSubscriptionFromStripe(updated as unknown as Record<string, unknown>, body.org_id);
+    const { saved, canceledImmediately } = await cancelOrgStripeSubscription(stripe, subscriptionId, body.org_id);
     return {
       success: true,
+      canceled_immediately: canceledImmediately,
+      will_be_charged: false,
       org_id: saved.orgId,
       subscription: {
         id: saved.subscriptionId,
@@ -2064,34 +2220,8 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     const email = (userRes.rows[0] as { email: string } | undefined)?.email;
     if (!email) return reply.code(401).send({ error: "User not found" });
 
-    let orgId: string | null = null;
-    const orgRes = await db.query(
-      "select id from organizations where lower(trim(contact_email)) = lower(trim($1)) limit 1",
-      [email]
-    );
-    orgId = (orgRes.rows[0] as Record<string, unknown> | undefined)?.id as string | null;
-
-    if (!orgId) {
-      const fallbackOrgRes = await db.query(
-        `select o.id
-         from charity_requests cr
-         join organizations o
-           on (
-             regexp_replace(lower(coalesce(o.name, '')), '[^a-z0-9]', '', 'g') =
-             regexp_replace(lower(coalesce(cr.charity_name, '')), '[^a-z0-9]', '', 'g')
-             or lower(coalesce(o.contact_email, '')) = lower(coalesce(cr.contact_email, ''))
-           )
-         where cr.status = 'approved'
-           and (
-             cr.user_id = $1
-             or lower(coalesce(cr.contact_email, '')) = lower(coalesce($2, ''))
-           )
-         order by cr.reviewed_at desc nulls last, cr.created_at desc
-         limit 1`,
-        [user.sub, email]
-      );
-      orgId = (fallbackOrgRes.rows[0] as Record<string, unknown> | undefined)?.id as string | null;
-    }
+    const resolvedOrg = await resolveOrgForCharityUser(user.sub, email);
+    const orgId = resolvedOrg?.id ?? null;
 
     if (!orgId) {
       return {
@@ -2129,9 +2259,20 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     );
     const organizationCampaignCount = Number((orgCampRes.rows[0] as Record<string, unknown>)?.c ?? 0);
 
+    const trialEligible = tier === "free" ? await isSubscriptionTrialEligible(orgId) : false;
+    const trialDays = trialEligible ? subscriptionTrialDaysConfigured() : 0;
+
     return {
       org_id: orgId,
       stripe_subscription_id: (sub?.stripe_subscription_id as string | null) ?? null,
+      subscription_trial: {
+        eligible: trialEligible,
+        days: trialDays,
+      },
+      growth_trial: {
+        eligible: trialEligible,
+        days: trialDays,
+      },
       subscription: {
         tier,
         status: (sub?.status as string) || "active",
@@ -2197,205 +2338,10 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
   });
 
   /**
-   * Native donation path: same DB updates as payment_intent.succeeded webhook.
-   * Idempotent when the donation row is already succeeded (markDonation returns 0 rows).
+   * Native donation path: delegated to shared lib (see apply-donation-success.ts).
    */
-  async function applyDonationFromSucceededPaymentIntent(client: PoolClient, pi: Record<string, unknown>): Promise<void> {
-    const metadata = (pi.metadata || {}) as Record<string, string>;
-    const grossCents = Number(pi.amount ?? 0);
-    let donationRes = await markDonationSucceededWithPayout(client, String(pi.id), grossCents);
-
-    if (
-      (!donationRes.rowCount || donationRes.rowCount === 0) &&
-      metadata.checkoutSessionId &&
-      String(metadata.checkoutSessionId).startsWith("cs_")
-    ) {
-      await client.query(
-        `update donations
-         set stripe_payment_intent_id = $1
-         where stripe_payment_intent_id = $2 and status = 'pending'`,
-        [String(pi.id), metadata.checkoutSessionId]
-      );
-      donationRes = await markDonationSucceededWithPayout(client, String(pi.id), grossCents);
-    }
-
-    if (donationRes.rowCount && donationRes.rowCount > 0) {
-      const donation = donationRes.rows[0] as {
-        campaign_id: string | null;
-        amount: string;
-        org_id: string | null;
-      };
-      if (donation.campaign_id) {
-        await client.query(
-          `update campaigns set raised = raised + $1, donor_count = donor_count + 1, updated_at = now() where id = $2`,
-          [donation.amount, donation.campaign_id]
-        );
-
-        const campRes = await client.query(
-          `select id, title, raised, goal, status, organization_id from campaigns where id = $1`,
-          [donation.campaign_id]
-        );
-        const camp = campRes.rows[0] as Record<string, unknown> | undefined;
-
-        if (camp?.organization_id) {
-          await incrementOrgTotalsFromDonation(client, camp.organization_id as string, donation.amount);
-        }
-
-        if (camp && camp.status === "active" && Number(camp.raised) >= Number(camp.goal) && Number(camp.goal) > 0) {
-          await client.query(
-            `update campaigns set status = 'completed', updated_at = now() where id = $1`,
-            [donation.campaign_id]
-          );
-
-          try {
-            const orgRes = await client.query(
-              `select name, contact_email from organizations where id = $1`,
-              [camp.organization_id]
-            );
-            const org = orgRes.rows[0] as Record<string, unknown> | undefined;
-            if (org?.contact_email) {
-              const { sendEmail } = await import("../services/email.js");
-              const { emailLayout } = await import("../services/email-template.js");
-              const content = `
-                        <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Goal Reached!</h2>
-                        <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Congratulations! <strong>${camp.title}</strong> has reached its fundraising goal.</p>
-                        <div style="background:#1a1a1a;border:2px solid #059669;border-radius:12px;padding:24px;text-align:center;margin-bottom:24px;">
-                          <span style="font-size:32px;font-weight:bold;color:#059669;">$${Number(camp.raised).toLocaleString()}</span>
-                          <p style="color:#999999;margin:8px 0 0 0;font-size:14px;">raised of $${Number(camp.goal).toLocaleString()} goal</p>
-                        </div>
-                        <p style="color:#999999;font-size:14px;">The campaign has been automatically marked as completed. Thank you for making a difference!</p>
-                      `;
-              await sendEmail({
-                to: org.contact_email as string,
-                subject: `${camp.title} has reached its goal!`,
-                html: emailLayout(content),
-                tags: ["giveblack", "campaign-completed"],
-              });
-            }
-          } catch (emailErr) {
-            app.log.error({ err: emailErr }, "Failed to send campaign completion email");
-          }
-
-          broadcastChannel("campaign_updates", "campaign.completed", { campaignId: donation.campaign_id });
-        }
-      } else if (donation.org_id) {
-        await incrementOrgTotalsFromDonation(client, donation.org_id, donation.amount);
-      }
-
-      await client.query(
-        `with resolved as (
-                   select coalesce(d.user_id, u.id) as uid,
-                          d.amount,
-                          d.created_at
-                   from donations d
-                   left join users u
-                     on d.user_id is null
-                    and u.role = 'donor'
-                    and lower(trim(coalesce(u.email, ''))) = lower(trim(coalesce(d.donor_email, '')))
-                   where d.stripe_payment_intent_id = $1
-                     and d.status = 'succeeded'
-                 )
-                 insert into donor_stats (user_id, total_amount_cents, donation_count, first_donation_at, last_donation_at)
-                 select uid,
-                        (amount * 100)::bigint,
-                        1,
-                        created_at,
-                        created_at
-                 from resolved
-                 where uid is not null
-                 on conflict (user_id) do update set
-                   total_amount_cents = donor_stats.total_amount_cents + excluded.total_amount_cents,
-                   donation_count     = donor_stats.donation_count + 1,
-                   first_donation_at  = least(donor_stats.first_donation_at, excluded.first_donation_at),
-                   last_donation_at   = greatest(donor_stats.last_donation_at, excluded.last_donation_at)`,
-        [pi.id]
-      );
-
-      broadcastChannel("donation_updates", "donation.succeeded", { paymentIntentId: pi.id });
-    }
-  }
-
-  class FinalizeCheckoutDonationError extends Error {
-    readonly code:
-      | "SESSION_NOT_FOUND"
-      | "NOT_PAID"
-      | "NO_PAYMENT_INTENT"
-      | "PI_NOT_FOUND"
-      | "WALLET_TOPUP"
-      | "DB";
-
-    readonly paymentStatus?: string;
-
-    constructor(
-      code: FinalizeCheckoutDonationError["code"],
-      message: string,
-      opts?: { paymentStatus?: string }
-    ) {
-      super(message);
-      this.name = "FinalizeCheckoutDonationError";
-      this.code = code;
-      this.paymentStatus = opts?.paymentStatus;
-    }
-  }
-
-  /**
-   * Shared Checkout success finalization: map `cs_` → `pi_`, apply donation success path, commit.
-   * Used by POST /api/payments/finalize-checkout-donation and GET /api/payments/checkout-success.
-   */
-  async function finalizeDonationFromCheckoutSession(
-    stripe: NonNullable<ReturnType<typeof getStripe>>,
-    sessionId: string
-  ): Promise<{ paymentIntentId: string; piStatus?: string }> {
-    let session: Awaited<ReturnType<typeof stripe.checkout.sessions.retrieve>>;
-    try {
-      session = await stripe.checkout.sessions.retrieve(sessionId);
-    } catch {
-      throw new FinalizeCheckoutDonationError("SESSION_NOT_FOUND", "Invalid or expired checkout session");
-    }
-
-    if (session.payment_status !== "paid") {
-      throw new FinalizeCheckoutDonationError("NOT_PAID", "Payment not completed yet", {
-        paymentStatus: String(session.payment_status || ""),
-      });
-    }
-
-    const piId = stripeId(session.payment_intent as string | { id?: string } | null);
-    if (!piId) {
-      throw new FinalizeCheckoutDonationError("NO_PAYMENT_INTENT", "No payment intent for this session");
-    }
-
-    let piObj: Awaited<ReturnType<typeof stripe.paymentIntents.retrieve>>;
-    try {
-      piObj = await stripe.paymentIntents.retrieve(piId);
-    } catch {
-      throw new FinalizeCheckoutDonationError("PI_NOT_FOUND", "Could not load payment intent");
-    }
-
-    const md = (piObj.metadata || {}) as Record<string, string>;
-    if (md.type === "wallet_topup") {
-      throw new FinalizeCheckoutDonationError("WALLET_TOPUP", "Not a donation");
-    }
-
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(
-        `update donations set stripe_payment_intent_id = $1
-         where stripe_payment_intent_id = $2 and status = 'pending'`,
-        [piId, sessionId]
-      );
-      await applyDonationFromSucceededPaymentIntent(client, piObj as unknown as Record<string, unknown>);
-      await client.query("COMMIT");
-    } catch (e: unknown) {
-      await client.query("ROLLBACK").catch(() => {});
-      app.log.error({ err: e }, "finalizeDonationFromCheckoutSession");
-      throw new FinalizeCheckoutDonationError("DB", e instanceof Error ? e.message : "Finalize failed");
-    } finally {
-      client.release();
-    }
-
-    return { paymentIntentId: piId, piStatus: (piObj as { status?: string }).status };
-  }
+  const applyDonation = (client: PoolClient, pi: Record<string, unknown>) =>
+    applyDonationFromSucceededPaymentIntent(client, pi, app.log);
 
   const finalizeCheckoutDonationSchema = z.object({
     sessionId: z.string().min(1),
@@ -2416,9 +2362,15 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     const stripe = requireStripe(reply);
     if (!stripe) return;
 
+    if (
+      !assertPaymentRateLimit(request, reply, "finalize-checkout-donation", {}, { strict: true })
+    ) {
+      return;
+    }
+
     let out: { paymentIntentId: string; piStatus?: string };
     try {
-      out = await finalizeDonationFromCheckoutSession(stripe, body.sessionId);
+      out = await finalizeDonationFromCheckoutSession(stripe, body.sessionId, app.log);
     } catch (e: unknown) {
       if (e instanceof FinalizeCheckoutDonationError) {
         if (e.code === "SESSION_NOT_FOUND" || e.code === "PI_NOT_FOUND") {
@@ -2490,7 +2442,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
               `update donations set stripe_payment_intent_id = $1 where id = $2 and status = 'pending'`,
               [piId, row.id]
             );
-            await applyDonationFromSucceededPaymentIntent(client, piObj as unknown as Record<string, unknown>);
+            await applyDonation(client, piObj as unknown as Record<string, unknown>);
           } else if (key.startsWith("pi_")) {
             const piObj = await stripe.paymentIntents.retrieve(key);
             const md = (piObj.metadata || {}) as Record<string, string>;
@@ -2502,7 +2454,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
               await client.query("ROLLBACK");
               continue;
             }
-            await applyDonationFromSucceededPaymentIntent(client, piObj as unknown as Record<string, unknown>);
+            await applyDonation(client, piObj as unknown as Record<string, unknown>);
           } else {
             await client.query("ROLLBACK");
             continue;
@@ -2574,7 +2526,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       const client = await db.connect();
       try {
         await client.query("BEGIN");
-        await applyDonationFromSucceededPaymentIntent(client, pi as unknown as Record<string, unknown>);
+        await applyDonation(client, pi as unknown as Record<string, unknown>);
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK");
@@ -2727,11 +2679,13 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
         ip: paymentClientIp(request),
       }),
       ...fundSliceMetadata(prepared, { reinvestPct, endowmentPct }),
+          isAnonymous: body.isAnonymous ? "true" : "false",
     };
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       customer: customerId,
+      ...(await stripeCheckoutPaymentFields()),
       line_items: [
         {
           price_data: {
@@ -2760,6 +2714,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     }
 
     const { donationId: donationRowIdGuest } = await insertPendingDonation({
+        isAnonymous: body.isAnonymous,
       orgId: body.orgId,
       campaignId: body.campaignId || null,
       userId: null,
@@ -2911,7 +2866,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       amount: Math.round(body.amount * 100),
       currency: body.currency,
       customer: customerId,
-      payment_method_types: ["card"],
+      ...(await stripePaymentIntentPaymentFields()),
       metadata: {
         orgId: body.orgId,
         campaignId: body.campaignId || "",
@@ -2928,6 +2883,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
           ip: paymentClientIp(request),
         }),
         ...fundSliceMetadata(prepared, { reinvestPct, endowmentPct }),
+          isAnonymous: body.isAnonymous ? "true" : "false",
       },
     } as any);
 
@@ -2937,6 +2893,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     );
 
     const { donationId: donationRowGuestPi, prepared: preparedGuest } = await insertPendingDonation({
+        isAnonymous: body.isAnonymous,
       orgId: body.orgId,
       campaignId: body.campaignId || null,
       userId: null,
@@ -2974,6 +2931,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
             ip: paymentClientIp(request),
           }),
           ...fundSliceMetadata(prepared, { reinvestPct, endowmentPct }),
+          isAnonymous: body.isAnonymous ? "true" : "false",
         },
       });
     }
@@ -3026,7 +2984,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     const client = await db.connect();
     try {
       await client.query("BEGIN");
-      await applyDonationFromSucceededPaymentIntent(client, pi as unknown as Record<string, unknown>);
+      await applyDonation(client, pi as unknown as Record<string, unknown>);
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
@@ -3046,14 +3004,14 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       const donInfo = donationInfoRes.rows[0] as { amount: string; org_name: string } | undefined;
       if (donInfo) {
         const { sendEmail } = await import("../services/email.js");
-        const { emailLayout, ctaButton } = await import("../services/email-template.js");
+        const { emailLayout, ctaButton, escapeEmailHtml } = await import("../services/email-template.js");
         const amountStr = `$${Number(donInfo.amount).toFixed(2)}`;
         const content = `
           <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Thank You for Your Donation!</h2>
-          <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Your donation of <strong style="color:#059669;">${amountStr}</strong> to <strong>${donInfo.org_name}</strong> has been received.</p>
+          <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Your donation of <strong style="color:#1cbf72;">${amountStr}</strong> to <strong>${escapeEmailHtml(donInfo.org_name)}</strong> has been received.</p>
           <div style="background:#1a1a1a;border:1px solid #222222;border-radius:12px;padding:24px;margin-bottom:24px;">
             <p style="color:#999999;margin:0 0 8px 0;font-size:13px;text-transform:uppercase;letter-spacing:0.5px;">Donation Summary</p>
-            <p style="color:#ffffff;margin:0 0 4px 0;font-size:16px;"><strong>Organization:</strong> ${donInfo.org_name}</p>
+            <p style="color:#ffffff;margin:0 0 4px 0;font-size:16px;"><strong>Organization:</strong> ${escapeEmailHtml(donInfo.org_name)}</p>
             <p style="color:#ffffff;margin:0;font-size:16px;"><strong>Amount:</strong> ${amountStr}</p>
           </div>
           <p style="color:#cccccc;margin:0 0 24px 0;font-size:15px;">Want to track your donations and access exclusive donor features? Create a free GiveBlack account.</p>
@@ -3108,7 +3066,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
             );
             broadcastChannel("wallet_updates", "wallet.topup", { userId: metadata.userId, amount: amountUsd });
           } else {
-            await applyDonationFromSucceededPaymentIntent(client, pi);
+            await applyDonation(client, pi);
           }
           break;
         }
@@ -3217,12 +3175,12 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
                       const org = orgRes.rows[0] as Record<string, unknown> | undefined;
                       if (org?.contact_email) {
                         const { sendEmail } = await import("../services/email.js");
-                        const { emailLayout } = await import("../services/email-template.js");
+                        const { emailLayout, escapeEmailHtml } = await import("../services/email-template.js");
                         const content = `
                           <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Goal Reached!</h2>
-                          <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Congratulations! <strong>${cCamp.title}</strong> has reached its fundraising goal.</p>
-                          <div style="background:#1a1a1a;border:2px solid #059669;border-radius:12px;padding:24px;text-align:center;margin-bottom:24px;">
-                            <span style="font-size:32px;font-weight:bold;color:#059669;">$${Number(cCamp.raised).toLocaleString()}</span>
+                          <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Congratulations! <strong>${escapeEmailHtml(cCamp.title)}</strong> has reached its fundraising goal.</p>
+                          <div style="background:#1a1a1a;border:2px solid #1cbf72;border-radius:12px;padding:24px;text-align:center;margin-bottom:24px;">
+                            <span style="font-size:32px;font-weight:bold;color:#1cbf72;">$${Number(cCamp.raised).toLocaleString()}</span>
                             <p style="color:#999999;margin:8px 0 0 0;font-size:14px;">raised of $${Number(cCamp.goal).toLocaleString()} goal</p>
                           </div>
                           <p style="color:#999999;font-size:14px;">The campaign has been automatically marked as completed. Thank you for making a difference!</p>
@@ -3294,10 +3252,24 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
 
         case "customer.subscription.deleted": {
           const sub = event.data.object as unknown as Record<string, unknown>;
-          const subscriptionId = sub.id as string;
-          // Do not auto-expire admin entitlements based on Stripe lifecycle events.
-          // (manual removals are already handled via canceled_at)
-          await client.query(`update org_subscriptions set updated_at = now() where stripe_subscription_id = $1`, [subscriptionId]);
+          const subscriptionId = String(sub.id || "");
+          const metadata = (sub.metadata || {}) as Record<string, string>;
+          const orgId = metadata.org_id;
+          if (subscriptionId && orgId && env.STRIPE_SECRET_KEY) {
+            try {
+              await upsertOrgSubscriptionFromStripe(sub, orgId);
+            } catch (err) {
+              app.log.error({ err, orgId, subscriptionId }, "customer.subscription.deleted: sync failed");
+            }
+          } else if (subscriptionId) {
+            await client.query(
+              `update org_subscriptions
+               set tier = 'free', status = 'canceled', cancel_at_period_end = false,
+                   canceled_at = coalesce(canceled_at, now()), updated_at = now()
+               where stripe_subscription_id = $1`,
+              [subscriptionId]
+            );
+          }
           break;
         }
 

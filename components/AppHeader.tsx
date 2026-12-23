@@ -1,11 +1,11 @@
 import React from "react";
-import { View, Text, StyleSheet, Pressable, Platform } from "react-native";
-import { Image } from "expo-image";
+import { View, Text, StyleSheet, Pressable } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeInsets } from "@/lib/safe-area";
-import { useTheme, useThemeColors } from "@/context/ThemeContext";
+import { useThemeColors } from "@/context/ThemeContext";
 import { useApp } from "@/context/AppContext";
+import { HeaderLogo } from "@/components/HeaderLogo";
 
 interface AppHeaderProps {
   variant?: "donor" | "org";
@@ -34,17 +34,12 @@ export default function AppHeader({
 }: AppHeaderProps) {
   const insets = useSafeInsets();
   const c = useThemeColors();
-  const { isDark } = useTheme();
   const { unreadNotificationCount } = useApp();
 
   const barBg = headerBackgroundColor ?? c.background;
   const barBorder = headerBorderColor ?? c.border;
   const pillBg = headerSurfaceColor ?? c.cardBg;
   const dividerColor = headerBorderColor ?? c.border;
-
-  const logoSource = isDark
-    ? require("@/assets/images/logo-white.webp")
-    : require("@/assets/images/logo-black.webp");
 
   return (
     <View
@@ -58,19 +53,18 @@ export default function AppHeader({
       ]}
     >
       <View style={styles.inner}>
-        <View style={styles.left}>
-          {showBack && (
+        <View style={styles.leading}>
+          {showBack ? (
             <Pressable
               style={[styles.backBtn, { backgroundColor: pillBg }]}
-              onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/")}
+              onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/"))}
               hitSlop={6}
             >
               <Ionicons name="chevron-back" size={20} color={c.text} />
             </Pressable>
-          )}
-          {!showBack && (
+          ) : (
             <>
-              <Image source={logoSource} style={styles.logo} contentFit="contain" cachePolicy="memory-disk" />
+              <HeaderLogo compact={Boolean(title)} />
               {title ? (
                 <View style={styles.dividerWrap}>
                   <View style={[styles.divider, { backgroundColor: dividerColor }]} />
@@ -83,15 +77,7 @@ export default function AppHeader({
           )}
         </View>
 
-        <View style={styles.center}>
-          {showBack && title ? (
-            <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>
-              {title}
-            </Text>
-          ) : null}
-        </View>
-
-        <View style={styles.right}>
+        <View style={styles.trailing}>
           {rightAction}
           {showSearch && (
             <Pressable
@@ -115,6 +101,14 @@ export default function AppHeader({
             </Pressable>
           )}
         </View>
+
+        {showBack && title ? (
+          <View style={styles.titleOverlay} pointerEvents="none">
+            <Text style={[styles.titleCentered, { color: c.text }]} numberOfLines={1}>
+              {title}
+            </Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -131,17 +125,33 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 16,
     paddingBottom: 10,
+    minHeight: 36,
+    position: "relative",
   },
-  left: {
+  leading: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+    minWidth: 0,
+    zIndex: 1,
   },
-  center: {
-    flex: 1,
+  trailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    zIndex: 1,
+  },
+  titleOverlay: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: "center",
     justifyContent: "center",
-    minWidth: 0,
+    paddingHorizontal: 80,
+  },
+  titleCentered: {
+    fontFamily: "SpaceGrotesk_600SemiBold",
+    fontSize: 15,
+    textAlign: "center",
+    maxWidth: "100%",
   },
   backBtn: {
     width: 36,
@@ -149,10 +159,6 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
-  },
-  logo: {
-    width: 120,
-    height: 28,
   },
   dividerWrap: {
     flexDirection: "row",
@@ -170,12 +176,6 @@ const styles = StyleSheet.create({
     fontFamily: "SpaceGrotesk_600SemiBold",
     fontSize: 15,
     flexShrink: 1,
-  },
-  right: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginLeft: 12,
   },
   iconBtn: {
     width: 36,

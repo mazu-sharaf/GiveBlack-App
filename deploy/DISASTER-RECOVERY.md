@@ -458,7 +458,7 @@ Admin bootstrap password: <fill in>
 
 --------- EMAIL (BREVO) ---------
 Brevo API key: xkeysib-<fill in>
-Sender email: support@giveblackapp.com
+Sender email: info@giveblackapp.com
 
 --------- TURNSTILE ---------
 Site key: <fill in>

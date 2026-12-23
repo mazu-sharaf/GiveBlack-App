@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GiveBlack splash text (CodePen preview)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      font-family: "Space Grotesk", system-ui, sans-serif;
+      background: #1a1a1a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    /* Phone frame (optional, for preview) */
+    .phone {
+      width: min(390px, 100%);
+      height: min(844px, 90vh);
+      border-radius: 32px;
+      overflow: hidden;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+      position: relative;
+    }
+
+    .splash {
+      position: absolute;
+      inset: 0;
+      background: #e8f4dc;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+      opacity: 1;
+      transition: opacity 0.38s ease;
+    }
+
+    .splash.is-exiting {
+      opacity: 0;
+    }
+
+    .logo-mark {
+      width: 120px;
+      height: 120px;
+      border-radius: 28px;
+      background: linear-gradient(145deg, #1cbf72 0%, #1cbf72 55%, #1cbf72 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 28px;
+      transform: scale(0.72);
+      opacity: 0;
+      animation: logoIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      box-shadow: 0 12px 40px rgba(45, 158, 107, 0.35);
+    }
+
+    .logo-mark span {
+      font-size: 52px;
+      font-weight: 700;
+      color: #fff;
+      line-height: 1;
+    }
+
+    .wordmark {
+      display: flex;
+      flex-wrap: nowrap;
+      font-size: clamp(36px, 10vw, 42px);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+    }
+
+    .wordmark .letter {
+      display: inline-block;
+      opacity: 0;
+      transform: translateY(18px) scale(0.92);
+      animation: letterIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .wordmark .letter.give {
+      color: #0a0a0a;
+    }
+
+    .wordmark .letter.black {
+      color: #1cbf72;
+    }
+
+    .tagline {
+      margin-top: 14px;
+      font-size: 14px;
+      font-weight: 400;
+      color: #4a5c4f;
+      text-align: center;
+      line-height: 1.45;
+      max-width: 260px;
+      opacity: 0;
+      transform: translateY(10px);
+      animation: taglineIn 0.6s ease forwards;
+      animation-delay: 1.05s;
+    }
+
+    .replay {
+      position: absolute;
+      bottom: 28px;
+      left: 50%;
+      transform: translateX(-50%);
+      border: none;
+      background: rgba(10, 10, 10, 0.08);
+      color: #0a0a0a;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 10px 18px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .replay:hover {
+      background: rgba(10, 10, 10, 0.12);
+    }
+
+    .hint {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 12px;
+      color: #888;
+      text-align: center;
+      max-width: 90%;
+    }
+
+    @keyframes logoIn {
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    @keyframes letterIn {
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    @keyframes taglineIn {
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    @keyframes logoPulse {
+      0%,
+      100% {
+        transform: scale(1);
+      }
+      50% {
+        transform: scale(1.04);
+      }
+    }
+
+    .logo-mark.pulse {
+      animation: logoIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+        logoPulse 1.6s ease-in-out 0.5s infinite;
+    }
+  </style>
+</head>
+<body>
+  <div class="phone">
+    <div class="splash" id="splash">
+      <div class="logo-mark pulse" aria-hidden="true">
+        <span>G</span>
+      </div>
+
+      <div class="wordmark" id="wordmark" aria-label="GiveBlack"></div>
+
+      <p class="tagline">Empowering communities through giving</p>
+
+      <button type="button" class="replay" id="replay">Replay animation</button>
+    </div>
+  </div>
+
+  <p class="hint">Copy HTML / CSS / JS into CodePen. Colors match app splash (#E8F4DC, #1cbf72).</p>
+
+  <script>
+    const WORD = "GiveBlack";
+    const SPLIT_AFTER = 4; // "Give" | "Black"
+    const LETTER_STAGGER_MS = 55;
+    const LETTER_START_DELAY_MS = 280;
+    const HOLD_MS = 1800;
+    const FADE_OUT_MS = 380;
+
+    const wordmarkEl = document.getElementById("wordmark");
+    const splashEl = document.getElementById("splash");
+    const replayBtn = document.getElementById("replay");
+
+    function buildWordmark() {
+      wordmarkEl.innerHTML = "";
+      [...WORD].forEach((char, index) => {
+        const span = document.createElement("span");
+        span.className = "letter " + (index < SPLIT_AFTER ? "give" : "black");
+        span.textContent = char;
+        span.style.animationDelay = LETTER_START_DELAY_MS + index * LETTER_STAGGER_MS + "ms";
+        wordmarkEl.appendChild(span);
+      });
+    }
+
+    function runSplashCycle() {
+      splashEl.classList.remove("is-exiting");
+      buildWordmark();
+
+      const logo = splashEl.querySelector(".logo-mark");
+      logo.classList.remove("pulse");
+      void logo.offsetWidth;
+      logo.classList.add("pulse");
+
+      const tagline = splashEl.querySelector(".tagline");
+      tagline.style.animation = "none";
+      void tagline.offsetWidth;
+      tagline.style.animation = "";
+
+      const totalIn =
+        LETTER_START_DELAY_MS + (WORD.length - 1) * LETTER_STAGGER_MS + 600;
+
+      setTimeout(() => {
+        splashEl.classList.add("is-exiting");
+      }, totalIn + HOLD_MS);
+
+      setTimeout(() => {
+        splashEl.classList.remove("is-exiting");
+      }, totalIn + HOLD_MS + FADE_OUT_MS + 50);
+    }
+
+    buildWordmark();
+    replayBtn.addEventListener("click", runSplashCycle);
+
+    setTimeout(() => {
+      splashEl.classList.add("is-exiting");
+    }, LETTER_START_DELAY_MS + (WORD.length - 1) * LETTER_STAGGER_MS + 600 + HOLD_MS);
+  </script>
+</body>
+</html>

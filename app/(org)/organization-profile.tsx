@@ -19,6 +19,7 @@ import { useSafeInsets } from "@/lib/safe-area";
 import { useThemeColors } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { getApiUrl } from "@/lib/query-client";
+import { resolveImageUrl } from "@/lib/resolve-image-url";
 import Colors from "@/constants/colors";
 import AppHeader from "@/components/AppHeader";
 
@@ -44,15 +45,6 @@ export default function OrganizationProfilePage() {
   const [orgCategoryName, setOrgCategoryName] = useState("");
 
   const base = getApiUrl().replace(/\/$/, "");
-
-  const resolveImageUrl = useCallback(
-    (url: string | null | undefined): string | undefined => {
-      if (!url) return undefined;
-      if (url.startsWith("http://") || url.startsWith("https://")) return url;
-      return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
-    },
-    [base]
-  );
 
   const loadOrgProfile = useCallback(async () => {
     if (!session) return;

@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
-import { useSafeInsets } from "@/lib/safe-area";
+import { useTabBarScrollPadding } from "@/lib/tab-bar-inset";
 import { Ionicons } from "@expo/vector-icons";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import Colors from "@/constants/colors";
@@ -69,10 +69,8 @@ const GUEST_BENEFITS: { icon: IoniconsName; label: string }[] = [
 function GuestAccountScreen() {
   const router = useRouter();
   const c = useThemeColors();
-  const { logout, guestLogin } = useAuth();
   const { lastMeaningfulRoute } = useApp();
-  const insets = useSafeInsets();
-  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const tabBarScrollPadding = useTabBarScrollPadding();
 
   return (
     <View style={[styles.container, { backgroundColor: c.background }]}>
@@ -80,7 +78,7 @@ function GuestAccountScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingBottom: insets.bottom + 100, alignItems: "center" },
+          { paddingBottom: tabBarScrollPadding, alignItems: "center" },
         ]}
       >
         <Animated.View entering={FadeInDown.delay(0).duration(400)} style={styles.guestHeroWrap}>
@@ -133,38 +131,7 @@ function GuestAccountScreen() {
             <Text style={[styles.guestCtaSecondaryText, { color: c.green }]}>Sign In</Text>
           </Pressable>
         </Animated.View>
-
-        <Animated.View entering={FadeInDown.delay(220).duration(400)}>
-          <Pressable style={styles.guestLogoutBtn} onPress={() => setShowLogoutModal(true)}>
-            <Ionicons name="log-out-outline" size={18} color={c.danger} />
-            <Text style={[styles.guestLogoutText, { color: c.danger }]}>Leave guest mode</Text>
-          </Pressable>
-        </Animated.View>
       </ScrollView>
-
-      <Modal visible={showLogoutModal} transparent animationType="fade">
-        <Pressable style={[styles.modalOverlay, { backgroundColor: c.modalOverlay }]} onPress={() => setShowLogoutModal(false)}>
-          <View style={[styles.modalCard, { backgroundColor: c.cardBg }]}>
-            <Text style={[styles.modalText, { color: c.text }]}>Leave guest mode?</Text>
-            <View style={styles.modalBtns}>
-              <Pressable style={[styles.cancelBtn, { borderColor: c.green }]} onPress={() => setShowLogoutModal(false)}>
-                <Text style={[styles.cancelBtnText, { color: c.green }]}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.okBtn, { backgroundColor: c.green }]}
-                onPress={async () => {
-                  setShowLogoutModal(false);
-                  await logout();
-                  await guestLogin();
-                  resetNavigationStackThenReplace("/(tabs)");
-                }}
-              >
-                <Text style={styles.okBtnText}>OK</Text>
-              </Pressable>
-            </View>
-          </View>
-        </Pressable>
-      </Modal>
     </View>
   );
 }
@@ -187,8 +154,7 @@ function AuthenticatedAccountScreen() {
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const displayAvatarUrl = resolveAvatarUrl(avatarUrl);
 
-  const insets = useSafeInsets();
-  const bottomPad = insets.bottom;
+  const tabBarScrollPadding = useTabBarScrollPadding();
   const displayName = getPreferredDisplayName(
     String(userProfile.fullName || user?.name || ""),
     String(user?.email || ""),
@@ -199,7 +165,7 @@ function AuthenticatedAccountScreen() {
     <View style={[styles.container, { backgroundColor: c.background }]}>
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPad + 100 }]}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: tabBarScrollPadding }]}
       >
         <Animated.View entering={FadeInDown.delay(0).duration(400)} style={styles.header}>
           <View>
@@ -230,24 +196,30 @@ function AuthenticatedAccountScreen() {
               >
                 {displayName}
               </Text>
-              <Text
-                style={[styles.profileEmail, { color: c.textMuted }]}
-                numberOfLines={1}
-                ellipsizeMode="tail"
-              >
-                {user?.email || ""}
-              </Text>
-              {donationSummary && (
+              {user?.email ? (
+                <Text
+                  style={[styles.profileEmail, { color: c.textMuted }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
+                  {user.email}
+                </Text>
+              ) : null}
+              {donationSummary ? (
                 <>
                   <Text style={[styles.profileStat, { color: c.textMuted }]} numberOfLines={1}>
                     Total donated: ${(donationSummary.total_amount_cents / 100).toFixed(2)}
                   </Text>
-                  {donationSummary.rank && (
+                  {donationSummary.rank ? (
                     <Text style={[styles.profileStat, { color: c.green }]} numberOfLines={1}>
                       Global rank: #{donationSummary.rank}
                     </Text>
-                  )}
+                  ) : null}
                 </>
+              ) : (
+                <Text style={[styles.profileStat, { color: c.textMuted }]} numberOfLines={1}>
+                  Total donated: $0.00
+                </Text>
               )}
             </View>
           </View>
@@ -664,15 +636,5 @@ const styles = StyleSheet.create({
   guestCtaSecondaryText: {
     fontFamily: "SpaceGrotesk_600SemiBold",
     fontSize: 16,
-  },
-  guestLogoutBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingVertical: 12,
-  },
-  guestLogoutText: {
-    fontFamily: "SpaceGrotesk_500Medium",
-    fontSize: 14,
   },
 });

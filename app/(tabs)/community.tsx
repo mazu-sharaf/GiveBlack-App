@@ -12,13 +12,14 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { router } from "expo-router";
-import { useSafeInsets } from "@/lib/safe-area";
+import { useTabBarScrollPadding } from "@/lib/tab-bar-inset";
 import { Ionicons } from "@expo/vector-icons";
 import { useThemeColors } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { getApiUrl } from "@/lib/query-client";
 import { getCampaignImage } from "@/constants/images";
 import OrgAvatar from "@/components/OrgAvatar";
+import { AnimatedEntrance } from "@/components/motion/AnimatedEntrance";
 
 function orgInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -31,7 +32,7 @@ function orgInitials(name: string): string {
 export default function CommunityTabScreen() {
   const c = useThemeColors();
   const { user } = useAuth();
-  const insets = useSafeInsets();
+  const tabBarScrollPadding = useTabBarScrollPadding();
   const [campaigns, setCampaigns] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,8 +109,6 @@ export default function CommunityTabScreen() {
     );
   }, [campaigns, searchQuery]);
 
-  const bottomPad = insets.bottom;
-
   return (
     <View style={[styles.container, { backgroundColor: c.background }]}>
       <View style={[styles.headerSticky, { backgroundColor: c.background }]}>
@@ -155,7 +154,7 @@ export default function CommunityTabScreen() {
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={{ paddingBottom: bottomPad + 100 }}
+        contentContainerStyle={{ paddingBottom: tabBarScrollPadding }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.primary} />}
       >
         {user?.type === "charity" && (
@@ -228,8 +227,8 @@ export default function CommunityTabScreen() {
               const imageUrl = resolveUrl(camp.main_image_url);
               const imageSource = imageUrl ? { uri: imageUrl } : getCampaignImage(index);
               return (
+                <AnimatedEntrance key={camp.id} index={index}>
                 <Pressable
-                  key={camp.id}
                   style={[styles.card, { backgroundColor: c.cardBg }]}
                   onPress={() => router.push({ pathname: "/campaign/[id]", params: { id: camp.id } })}
                 >
@@ -248,6 +247,7 @@ export default function CommunityTabScreen() {
                     </View>
                   </View>
                 </Pressable>
+                </AnimatedEntrance>
               );
             })}
           </View>

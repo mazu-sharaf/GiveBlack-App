@@ -7,6 +7,7 @@ import {
   Pressable,
   ActivityIndicator,
   Dimensions,
+  Linking,
 } from "react-native";
 import { Image } from "expo-image";
 import { useSafeInsets } from "@/lib/safe-area";
@@ -16,8 +17,10 @@ import Colors from "@/constants/colors";
 import { useThemeColors } from "@/context/ThemeContext";
 import { useApp } from "@/context/AppContext";
 import AppHeader from "@/components/AppHeader";
+import { AnimatedScreen } from "@/components/motion/AnimatedScreen";
 import OrgAvatar from "@/components/OrgAvatar";
 import { getApiUrl } from "@/lib/query-client";
+import { resolveImageUrl } from "@/lib/resolve-image-url";
 import { getCampaignImage } from "@/constants/images";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -48,10 +51,21 @@ interface OrgDetail {
   }[];
 }
 
-function resolveImgUrl(base: string, url?: string | null): string | undefined {
-  if (!url) return undefined;
-  if (url.startsWith("http://") || url.startsWith("https://")) return url;
-  return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
+function toWebsiteUrl(raw: string): string {
+  const t = raw.trim();
+  if (/^https?:\/\//i.test(t)) return t;
+  return `https://${t.replace(/^\/\//, "")}`;
+}
+
+async function openWebsite(raw: string) {
+  const url = toWebsiteUrl(raw);
+  try {
+    if (await Linking.canOpenURL(url)) {
+      await Linking.openURL(url);
+    }
+  } catch {
+    // no-op
+  }
 }
 
 export default function OrganizationDetailScreen() {
@@ -79,11 +93,11 @@ export default function OrganizationDetailScreen() {
           const data = await res.json();
           setOrg({
             ...data,
-            image_url: resolveImgUrl(base, data.image_url),
-            cover_image_url: resolveImgUrl(base, data.cover_image_url),
+            image_url: resolveImageUrl(data.image_url),
+            cover_image_url: resolveImageUrl(data.cover_image_url),
             campaigns: (data.campaigns || []).map((c: any) => ({
               ...c,
-              main_image_url: resolveImgUrl(base, c.main_image_url),
+              main_image_url: resolveImageUrl(c.main_image_url),
             })),
           });
         }
@@ -109,7 +123,7 @@ export default function OrganizationDetailScreen() {
       <View style={[styles.centered, { backgroundColor: c.background }]}>
         <Ionicons name="alert-circle-outline" size={48} color={c.textMuted} />
         <Text style={[styles.errorText, { color: c.textMuted }]}>Organization not found</Text>
-        <Pressable onPress={() => router.back()}>
+        <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)"))}>
           <Text style={[styles.backText, { color: c.green }]}>Go back</Text>
         </Pressable>
       </View>
@@ -117,6 +131,7 @@ export default function OrganizationDetailScreen() {
   }
 
   return (
+    <AnimatedScreen>
     <View style={[styles.container, { backgroundColor: c.background }]}>
       <AppHeader showBack title="Organization" />
       <ScrollView
@@ -176,10 +191,15 @@ export default function OrganizationDetailScreen() {
           </View>
 
           {org.website && (
-            <View style={[styles.infoRow, { borderColor: c.border }]}>
+            <Pressable
+              style={[styles.infoRow, { borderColor: c.border }]}
+              onPress={() => void openWebsite(org.website!)}
+              accessibilityRole="link"
+            >
               <Ionicons name="globe-outline" size={18} color={c.green} />
-              <Text style={[styles.infoText, { color: c.textMuted }]}>{org.website}</Text>
-            </View>
+              <Text style={[styles.infoText, { color: c.green }]}>{org.website}</Text>
+              <Ionicons name="open-outline" size={16} color={c.green} />
+            </Pressable>
           )}
 
           {org.campaigns && org.campaigns.length > 0 && (
@@ -244,6 +264,7 @@ export default function OrganizationDetailScreen() {
         </View>
       </View>
     </View>
+    </AnimatedScreen>
   );
 }
 
@@ -273,8 +294,15 @@ const styles = StyleSheet.create({
   statValue: { fontFamily: "SpaceGrotesk_700Bold", fontSize: 16, marginBottom: 4 },
   statLabel: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 11 },
   statDivider: { width: 1, height: "100%" },
-  infoRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12, borderBottomWidth: 1, marginBottom: 16 },
-  infoText: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 14 },
+  infoRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    marginBottom: 16,
+  },
+  infoText: { flex: 1, fontFamily: "SpaceGrotesk_500Medium", fontSize: 14 },
   sectionTitle: { fontFamily: "SpaceGrotesk_600SemiBold", fontSize: 18, marginBottom: 12 },
   campaignCard: { flexDirection: "row", borderRadius: 14, overflow: "hidden", marginBottom: 12, padding: 12, gap: 12 },
   campaignImage: { width: 80, height: 80, borderRadius: 10 },

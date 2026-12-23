@@ -11,8 +11,14 @@ export function getCampaignImage(index: number) {
   return campaignImages[index % 6];
 }
 
+/** Default profile image for guests (before sign in / sign up). */
+export const defaultAvatar = require("@/assets/images/default-avatar.png");
+
 export const logoBlack = require("@/assets/images/logo-black.webp");
 export const logoWhite = require("@/assets/images/logo-white.webp");
+/** Transparent white wordmark for dark backgrounds (onboarding). Artboard 300×62. */
+export const onboardingLogo = require("@/assets/images/giveblack-wordmark-dark.png");
+export const ONBOARDING_LOGO_ASPECT = 300 / 62;
 export const splashLogo = require("@/assets/images/splash-logo-main.webp");
 
 export const onboardingSlides = [

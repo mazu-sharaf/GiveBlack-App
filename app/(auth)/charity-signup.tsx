@@ -40,6 +40,7 @@ export default function CharitySignupScreen() {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -105,8 +106,13 @@ export default function CharitySignupScreen() {
   }
 
   async function handleSignUp() {
-    if (!charityName.trim() || !firstName.trim() || !lastName.trim() || !email.trim() || !password.trim()) {
+    if (!charityName.trim() || !firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim() || !password.trim()) {
       Alert.alert("Error", "Please fill in all required fields");
+      return;
+    }
+    const phoneDigits = phone.replace(/\D/g, "");
+    if (phoneDigits.length < 10) {
+      Alert.alert("Error", "Enter a valid phone number (at least 10 digits)");
       return;
     }
     if (!selectedCategory) {
@@ -135,6 +141,7 @@ export default function CharitySignupScreen() {
       url: url.trim(),
       name: `${firstName.trim()} ${lastName.trim()}`,
       email: email.trim(),
+      contact_phone: phone.trim(),
       password,
       bank_name: bankName.trim() || undefined,
       account_holder_name: accountHolder.trim() || undefined,
@@ -432,6 +439,19 @@ export default function CharitySignupScreen() {
             keyboardType="email-address"
             autoCapitalize="none"
             testID="email-input"
+          />
+        </View>
+
+        <View style={[styles.inputWrap, { backgroundColor: c.inputBg }]}>
+          <Ionicons name="call-outline" size={20} color={c.textMuted} style={styles.inputIcon} />
+          <TextInput
+            style={[styles.input, { color: c.text }]}
+            placeholder="Phone number"
+            placeholderTextColor={c.textMuted}
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+            testID="phone-input"
           />
         </View>
 

@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { db } from "../lib/db.js";
@@ -18,6 +19,14 @@ const charitySignupSchema = z.object({
   email: z.string().email(),
   password: z.string().min(6),
   name: z.string().min(2).max(120),
+  contact_phone: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((v) => {
+      const digits = v.replace(/\D/g, "");
+      return digits.length >= 10 && digits.length <= 15;
+    }),
   charityName: z.string().min(2),
   category: z.string().optional(),
   categoryId: z.string().trim().min(1).optional(),
@@ -29,6 +38,16 @@ const charitySignupSchema = z.object({
   account_last4: z.string().trim().max(4).optional(),
   account_number: z.string().trim().max(32).optional(),
   tax_id: z.string().trim().max(50).optional(),
+  logo_url: z.string().trim().max(2000).optional(),
+  cover_image_url: z.string().trim().max(2000).optional(),
+  draft_campaign_title: z.string().trim().max(200).optional(),
+  draft_campaign_description: z.string().trim().max(5000).optional(),
+  draft_campaign_story: z.string().trim().max(5000).optional(),
+  draft_campaign_about: z.string().trim().max(5000).optional(),
+  draft_campaign_goal: z.coerce.number().min(0).max(10_000_000).optional(),
+  draft_campaign_location: z.string().trim().max(500).optional(),
+  draft_campaign_image_url: z.string().trim().max(2000).optional(),
+  draft_campaign_gallery_urls: z.array(z.string().trim().max(2000)).max(5).optional(),
 });
 
 const loginSchema = z.object({
@@ -170,11 +189,11 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     void (async () => {
       try {
         const { sendEmail } = await import("../services/email.js");
-        const { emailLayout, ctaButton } = await import("../services/email-template.js");
+        const { emailLayout, ctaButton, escapeEmailHtml } = await import("../services/email-template.js");
         const firstName = body.name.trim().split(" ")[0];
         const appUrl = process.env.APP_URL || "https://giveblackapp.com";
         const content = `
-          <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Welcome to GiveBlack, ${firstName}!</h2>
+          <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Welcome to GiveBlack, ${escapeEmailHtml(firstName)}!</h2>
           <p style="color:#cccccc;margin:0 0 16px 0;font-size:16px;line-height:1.6;">
             Thank you for joining our community of givers. GiveBlack connects donors like you with Black-led
             education and community programs that are making a real difference.
@@ -258,16 +277,20 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     try {
       const reqIns = await db.query(
         `insert into charity_requests (
-           user_id, charity_name, contact_name, contact_email, category, description, website, status,
-           tax_id, bank_name, account_holder_name, account_number, account_last4, routing_number
+           user_id, charity_name, contact_name, contact_email, contact_phone, category, description, website, status,
+           tax_id, bank_name, account_holder_name, account_number, account_last4, routing_number,
+           logo_url, cover_image_url,
+           draft_campaign_title, draft_campaign_description, draft_campaign_story, draft_campaign_about,
+           draft_campaign_goal, draft_campaign_location, draft_campaign_image_url, draft_campaign_gallery_urls
          )
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
          returning id`,
         [
           user.id,
           body.charityName,
           body.name,
           email,
+          body.contact_phone.trim(),
           categoryLabel,
           body.description || "",
           body.url || "",
@@ -278,6 +301,18 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
           body.account_number?.trim() || null,
           body.account_last4?.trim() || null,
           body.routing_number?.trim() || null,
+          body.logo_url?.trim() || null,
+          body.cover_image_url?.trim() || null,
+          body.draft_campaign_title?.trim() || null,
+          body.draft_campaign_description?.trim() || null,
+          body.draft_campaign_story?.trim() || null,
+          body.draft_campaign_about?.trim() || null,
+          body.draft_campaign_goal ?? null,
+          body.draft_campaign_location?.trim() || null,
+          body.draft_campaign_image_url?.trim() || null,
+          body.draft_campaign_gallery_urls?.length
+            ? JSON.stringify(body.draft_campaign_gallery_urls)
+            : null,
         ]
       );
       const requestId = (reqIns.rows[0] as { id: string } | undefined)?.id;
@@ -525,10 +560,18 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.post("/api/auth/logout", async (request, reply) => {
-    const body = refreshSchema.parse(request.body);
-    await db.query("update user_sessions set revoked_at = now() where refresh_token_hash = $1", [
-      hashToken(body.refreshToken)
-    ]);
+    const body = refreshSchema.extend({ pushToken: z.string().max(255).optional() }).parse(request.body);
+    const tokenHash = hashToken(body.refreshToken);
+    if (body.pushToken) {
+      // Stop account notifications on this device; only the session owner can disable its token.
+      await db.query(
+        `update device_push_tokens set disabled_at = now(), updated_at = now()
+         where expo_push_token = $1
+           and user_id in (select user_id from user_sessions where refresh_token_hash = $2)`,
+        [body.pushToken, tokenHash]
+      );
+    }
+    await db.query("update user_sessions set revoked_at = now() where refresh_token_hash = $1", [tokenHash]);
     return reply.code(204).send();
   });
 
@@ -569,7 +612,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const userId = userQuery.rows[0].id as string;
-    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const resetCode = randomInt(100000, 1000000).toString();
     const { hashToken: hashT } = await import("../lib/tokens.js");
     const tokenHash = hashT(resetCode);
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
@@ -590,8 +633,8 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       const content = `
         <h2 style="color:#ffffff;margin:0 0 8px 0;font-size:22px;">Password Reset</h2>
         <p style="color:#cccccc;margin:0 0 24px 0;font-size:16px;">Use the code below to reset your password. This code expires in 30 minutes.</p>
-        <div style="background:#1a1a1a;border:2px solid #059669;border-radius:12px;padding:24px;text-align:center;margin-bottom:24px;">
-          <span style="font-size:36px;font-weight:bold;letter-spacing:8px;color:#059669;">${resetCode}</span>
+        <div style="background:#1a1a1a;border:2px solid #1cbf72;border-radius:12px;padding:24px;text-align:center;margin-bottom:24px;">
+          <span style="font-size:36px;font-weight:bold;letter-spacing:8px;color:#1cbf72;">${resetCode}</span>
         </div>
         <p style="color:#666666;font-size:13px;">If you did not request this reset, you can safely ignore this email.</p>
       `;

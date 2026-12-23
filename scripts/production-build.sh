@@ -8,6 +8,10 @@ if [ -f "$SCRIPT_DIR/.env" ]; then
   set +a
 fi
 echo "Building admin panel..."
+# Admin at admin.giveblackapp.com must call same-origin /app (nginx → API). Do not bake giveblackapp.com/app.
+export VITE_API_URL="${VITE_API_URL:-https://admin.giveblackapp.com/app}"
+# Vite reads env at build time; mirror server Google client id when only ADMIN_GOOGLE_CLIENT_ID is set.
+export VITE_ADMIN_GOOGLE_CLIENT_ID="${VITE_ADMIN_GOOGLE_CLIENT_ID:-${ADMIN_GOOGLE_CLIENT_ID:-}}"
 cd "$SCRIPT_DIR/apps/admin" && npm run build
 echo "Building API..."
 cd "$SCRIPT_DIR/apps/api" && npx tsc -p tsconfig.json

@@ -255,7 +255,7 @@ export default function RatingModal({
               {!submitted ? (
                 <>
                   <View style={[styles.iconCircle, { backgroundColor: "rgba(5,150,105,0.12)" }]}>
-                    <Ionicons name={iconName} size={32} color="#059669" />
+                    <Ionicons name={iconName} size={32} color="#1cbf72" />
                   </View>
 
                   <Text style={[styles.title, { color: c.text }]}>{title}</Text>
@@ -301,7 +301,7 @@ export default function RatingModal({
                             : "Poor"}
                   </Text>
 
-                  <Pressable style={[styles.rateBtn, { backgroundColor: "#059669" }]} onPress={handleRateNow}>
+                  <Pressable style={[styles.rateBtn, { backgroundColor: "#1cbf72" }]} onPress={handleRateNow}>
                     <Ionicons name="star" size={16} color="#fff" />
                     <Text style={styles.rateBtnText}>{storeCta}</Text>
                   </Pressable>
@@ -314,7 +314,7 @@ export default function RatingModal({
                 <Animated.View
                   style={[styles.successContent, { transform: [{ scale: successScale }] }]}
                 >
-                  <Ionicons name="checkmark-circle" size={64} color="#059669" />
+                  <Ionicons name="checkmark-circle" size={64} color="#1cbf72" />
                   <Text style={[styles.title, { color: c.text }]}>Thank You!</Text>
                   <Text style={[styles.subtitle, { color: c.textMuted }]}>
                     Your rating helps us grow and impact more lives.

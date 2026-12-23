@@ -56,7 +56,7 @@ export default function DonateScreen() {
   const campaignId = Array.isArray(campaignIdParam) ? campaignIdParam[0] : campaignIdParam;
   const insets = useSafeInsets();
   const c = useThemeColors();
-  const { organizations, refresh } = useApp();
+  const { organizations, refresh, isLoadingFeed, userProfile } = useApp();
   const { user, isAuthenticated, isGuest, session, refreshDonationSummary } = useAuth();
   const [showFirstDonationRating, setShowFirstDonationRating] = useState(false);
   const org = organizations.find((o) => o.id === orgId);
@@ -86,7 +86,9 @@ export default function DonateScreen() {
   const [step, setStep] = useState<Step>("amount");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [isAnonymous, setIsAnonymous] = useState(false);
+  // Defaults to the account-level "Donate as anonymous" preference; the donor can change it per gift.
+  const [anonymousChoice, setAnonymousChoice] = useState<boolean | null>(null);
+  const isAnonymous = anonymousChoice ?? userProfile.donateAnonymous === true;
   const [paymentMethod, setPaymentMethod] = useState<"native" | "safari" | null>(null);
 
   const [guestMode, setGuestMode] = useState(false);
@@ -252,6 +254,7 @@ export default function DonateScreen() {
   function paymentExtras() {
     const code = resolvedPartner?.code || orgCodeInput.trim() || undefined;
     return {
+      isAnonymous,
       reinvestOptIn: educationEnabled,
       reinvestPct: Math.round(educationRate * 1000) / 10,
       endowmentOptIn: endowmentEnabled,
@@ -355,7 +358,18 @@ export default function DonateScreen() {
       <View style={[styles.container, { backgroundColor: c.background }]}>
         <AppHeader showBack title="Donate" showSearch={false} />
         <View style={styles.centerContent}>
-          <Text style={{ color: c.textMuted }}>Campaign not found</Text>
+          {isLoadingFeed ? (
+            <ActivityIndicator size="large" color={c.green} />
+          ) : (
+            <>
+              <Text style={{ color: c.textMuted, fontFamily: "SpaceGrotesk_500Medium", marginBottom: 12 }}>
+                We could not load this organization.
+              </Text>
+              <Pressable onPress={() => void refresh()} accessibilityRole="button" hitSlop={8}>
+                <Text style={{ color: c.green, fontFamily: "SpaceGrotesk_600SemiBold" }}>Try again</Text>
+              </Pressable>
+            </>
+          )}
         </View>
       </View>
     );
@@ -418,8 +432,8 @@ export default function DonateScreen() {
                     <Text style={[styles.authGateGuestBtnText, { color: c.textMuted }]}>Continue as guest</Text>
                   </Pressable>
                 ) : (
-                  <Text style={[styles.authGateGuestBtnText, { color: c.textMuted, textAlign: "center", lineHeight: 20 }]}>
-                    To keep donations secure, in-app payments require sign-in. Guest donations remain available on the web.
+                  <Text style={[styles.authGateBody, { color: c.textMuted, marginTop: 4, marginBottom: 0 }]}>
+                    To keep donations secure, in-app payments require sign-in.
                   </Text>
                 )}
 
@@ -527,7 +541,7 @@ export default function DonateScreen() {
         customerId: intentRes.customerId,
         ephemeralKey: intentRes.ephemeralKey,
         merchantName: "GiveBlack",
-        allowsDelayedPaymentMethods: false,
+        allowsDelayedPaymentMethods: true,
       });
       if (result.status === "success") {
         // Finalize raised/donor totals on the server even when Stripe webhooks are not delivered (e.g. local dev or test mode without forwarding).
@@ -544,7 +558,7 @@ export default function DonateScreen() {
       }
       if (result.status === "canceled") return "canceled";
       if (result.status === "unavailable") {
-        setErrorMsg("Native Stripe payment is unavailable on this build. Please use an EAS development build or production build with Stripe enabled.");
+        setErrorMsg("Secure payment is not available in this version of the app. Please update GiveBlack and try again.");
       } else {
         setErrorMsg(result.message || "Payment failed. Please try again.");
       }
@@ -608,7 +622,7 @@ export default function DonateScreen() {
         customerId: intentRes.customerId,
         ephemeralKey: intentRes.ephemeralKey,
         merchantName: "GiveBlack",
-        allowsDelayedPaymentMethods: false,
+        allowsDelayedPaymentMethods: true,
       });
 
       if (result.status === "success") {
@@ -624,7 +638,7 @@ export default function DonateScreen() {
       }
       if (result.status === "canceled") return "canceled";
       if (result.status === "unavailable") {
-        setErrorMsg("Native Stripe payment is unavailable on this build. Please use an EAS development build or production build with Stripe enabled.");
+        setErrorMsg("Secure payment is not available in this version of the app. Please update GiveBlack and try again.");
       } else {
         setErrorMsg(result.message || "Payment failed. Please try again.");
       }
@@ -758,7 +772,7 @@ export default function DonateScreen() {
         }
         return;
       }
-      setErrorMsg("Native Stripe checkout is only available in iOS/Android builds with Stripe native module enabled.");
+      setErrorMsg("Secure payment is not available in this version of the app. Please update GiveBlack and try again.");
       setStep("error");
       setLoading(false);
       return;
@@ -865,7 +879,7 @@ export default function DonateScreen() {
 
     const nativeAvailable = await isNativeStripeAvailable();
     if (!nativeAvailable) {
-      setErrorMsg("Native Stripe checkout is only available in iOS/Android builds with Stripe native module enabled.");
+      setErrorMsg("Secure payment is not available in this version of the app. Please update GiveBlack and try again.");
       setStep("error");
       setLoading(false);
       return;
@@ -895,7 +909,7 @@ export default function DonateScreen() {
 
   const today = new Date();
   const dateStr = today.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-  const donorName = isAnonymous ? "Anonymous" : (guestMode ? (guestEmail || "Guest") : (user?.fullName || user?.email || "Donor"));
+  const donorName = isAnonymous ? "Anonymous" : (guestMode ? (guestEmail || "Guest") : (user?.name || user?.email || "Donor"));
   const receiptDonorName = isAnonymous ? "Anonymous Donor" : donorName;
   const receiptFileName = `GiveBlack-Receipt-${donationRef}.pdf`;
 
@@ -1212,9 +1226,9 @@ export default function DonateScreen() {
           <View style={[styles.processingGuide, { paddingBottom: insets.bottom > 0 ? insets.bottom + 16 : 16 }]}>
             <View style={styles.processingGuideRow}>
               {[
-                { icon: "checkmark-circle-outline", label: "Payment confirmed" },
-                { icon: "arrow-forward-circle-outline", label: "Sent to org" },
-                { icon: "checkmark-circle-outline", label: "Payment success" },
+                { icon: "lock-closed-outline", label: "Secure checkout" },
+                { icon: "heart-outline", label: "Support your org" },
+                { icon: "receipt-outline", label: "Get your receipt" },
               ].map((stage, idx) => {
                 const isActive = processingGuideStep === idx;
                 const stageScale = isActive
@@ -1263,7 +1277,7 @@ export default function DonateScreen() {
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
         <View style={[styles.container, { backgroundColor: c.background }]}>
           <AppHeader showBack title="Donate" showSearch={false} />
-          <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 40 }}>
+          <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 40 + insets.bottom }} keyboardShouldPersistTaps="handled">
             {participantLookupError ? (
               <View style={[styles.partnerBanner, { backgroundColor: c.cardBg, borderColor: "#c44" }]}>
                 <Ionicons name="alert-circle-outline" size={18} color="#c44" />
@@ -1300,7 +1314,7 @@ export default function DonateScreen() {
             <View style={[styles.card, { backgroundColor: c.cardBg }]}>
               <Text style={[styles.sectionTitle, { color: c.text }]}>Organizational Code</Text>
               <Text style={[styles.guideText, { color: c.textMuted, marginBottom: 10 }]}>
-                Optional — directs education and endowment contributions to an approved organization.
+                Optional: use a code to route education and endowment contributions to an approved organization.
               </Text>
               <TextInput
                 value={orgCodeInput}
@@ -1447,7 +1461,7 @@ export default function DonateScreen() {
                 <TurnstileWidget siteKey={turnstileSiteKey} onTokenChange={setTurnstileToken} />
                 {!turnstileSiteKey ? (
                   <Text style={[styles.guideText, { color: c.textMuted, marginTop: 8 }]}>
-                    Turnstile is not configured in this build. Development bypass must be enabled on the API.
+                    The security check could not load. Please sign in to donate instead.
                   </Text>
                 ) : null}
               </View>
@@ -1475,7 +1489,7 @@ export default function DonateScreen() {
       <View style={[styles.container, { backgroundColor: c.background }]}>
         <AppHeader showBack title="Donate" showSearch={false} />
 
-        <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 40 }} keyboardDismissMode="interactive">
+        <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 40 + insets.bottom }} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
           {partnerLookupError ? (
             <View style={[styles.partnerBanner, { backgroundColor: c.cardBg, borderColor: "#c44" }]}>
               <Ionicons name="alert-circle-outline" size={18} color="#c44" />
@@ -1508,7 +1522,7 @@ export default function DonateScreen() {
                 onChangeText={(t) => {
                   const cleaned = t.replace(/[^0-9.]/g, "");
                   const parts = cleaned.split(".", 2);
-                  const normalized = parts.length === 2 ? `${parts[0]}.${parts[1]}` : parts[0];
+                  const normalized = parts.length === 2 ? `${parts[0]}.${parts[1].slice(0, 2)}` : parts[0];
                   handleCustomAmount(normalized);
                 }}
                 keyboardType="decimal-pad"
@@ -1539,7 +1553,10 @@ export default function DonateScreen() {
 
           <Pressable
             style={[styles.anonymousRow]}
-            onPress={() => setIsAnonymous(!isAnonymous)}
+            onPress={() => setAnonymousChoice(!isAnonymous)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: isAnonymous }}
+            hitSlop={8}
           >
             <View style={[styles.checkbox, { borderColor: c.border }, isAnonymous && { backgroundColor: c.green, borderColor: c.green }]}>
               {isAnonymous && <Ionicons name="checkmark" size={14} color="#fff" />}
@@ -1548,9 +1565,10 @@ export default function DonateScreen() {
           </Pressable>
 
           <Pressable
-            style={[styles.donateBtn, { backgroundColor: c.green, opacity: loading || !numericAmount ? 0.7 : 1 }]}
+            style={[styles.donateBtn, { backgroundColor: c.green, opacity: loading || numericAmount < 1 ? 0.5 : 1 }]}
             onPress={() => setStep("fees")}
-            disabled={!numericAmount}
+            disabled={numericAmount < 1}
+            accessibilityRole="button"
           >
             <Text style={styles.donateBtnText}>Continue</Text>
           </Pressable>
@@ -1560,9 +1578,9 @@ export default function DonateScreen() {
 
             <View style={styles.amountGuideRow}>
               {[
-                { icon: "checkmark-circle-outline", label: "Payment confirmed" },
-                { icon: "arrow-forward-circle-outline", label: "Sent to org" },
-                { icon: "checkmark-circle-outline", label: "Payment success" },
+                { icon: "lock-closed-outline", label: "Secure checkout" },
+                { icon: "heart-outline", label: "Support your org" },
+                { icon: "receipt-outline", label: "Get your receipt" },
               ].map((stage, idx) => {
                 const isActive = amountGuideStep === idx;
                 const stageScale = isActive

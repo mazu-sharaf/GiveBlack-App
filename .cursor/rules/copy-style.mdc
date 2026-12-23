@@ -1,0 +1,23 @@
+---
+description: User-facing copy style for emails and app UI (no em dashes)
+alwaysApply: true
+---
+
+# GiveBlack copy style (email and app)
+
+When writing or editing **user-facing** text (mobile app, admin UI, transactional emails, push copy, in-app alerts):
+
+- **Do not use the em dash** (`—`, Unicode U+2014).
+- Prefer: **period**, **comma**, **colon**, **parentheses**, or a simple **hyphen with spaces** (` - `) when a break is needed.
+- Keep sentences plain and scannable for donors, org staff, and admins.
+
+**Avoid**
+- `Optional — directs education...`
+- `GiveBlack — Test email`
+
+**Prefer**
+- `Optional. Directs education...`
+- `Optional: directs education...`
+- `GiveBlack: Test email`
+
+Developer comments, internal runbooks, and commit messages are exempt unless they are shown to end users.

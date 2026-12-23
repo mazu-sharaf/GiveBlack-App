@@ -33,16 +33,16 @@ export default function CommunityCreateScreen() {
   const baseUrl = getApiUrl().replace(/\/$/, "");
 
   useEffect(() => {
-    if (!session?.access_token || !user?.email) return;
+    if (!session?.accessToken || !user?.email) return;
     fetch(`${baseUrl}/api/community-campaigns/categories`)
       .then((r) => r.json())
       .then((data) => setCategories(Array.isArray(data) ? data : []))
       .catch(() => setCategories([]));
-  }, [baseUrl, session?.access_token, user?.email]);
+  }, [baseUrl, session?.accessToken, user?.email]);
 
   useEffect(() => {
-    if (!session?.access_token || !user?.email) return;
-    const headers = { Authorization: `Bearer ${session.access_token}` };
+    if (!session?.accessToken || !user?.email) return;
+    const headers = { Authorization: `Bearer ${session.accessToken}` };
     fetch(`${baseUrl}/api/charity/my-subscription?email=${encodeURIComponent(user.email)}`, { headers })
       .then((r) => r.json())
       .then((data) => {
@@ -54,7 +54,7 @@ export default function CommunityCreateScreen() {
         }
       })
       .catch(() => {});
-  }, [baseUrl, session?.access_token, user?.email]);
+  }, [baseUrl, session?.accessToken, user?.email]);
 
   const handleSubmit = async () => {
     const t = title.trim();
@@ -76,7 +76,7 @@ export default function CommunityCreateScreen() {
       Alert.alert("Required", "Select a category.");
       return;
     }
-    if (!session?.access_token) {
+    if (!session?.accessToken) {
       Alert.alert("Sign in required", "You must be signed in to create a campaign.");
       return;
     }
@@ -86,7 +86,7 @@ export default function CommunityCreateScreen() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
+          Authorization: `Bearer ${session.accessToken}`,
         },
         body: JSON.stringify({
           title: t,

@@ -43,6 +43,7 @@ yarn-error.*
 .vercel
 
 .env
+.env.*.bak
 
 # local / build artifacts
 .local/

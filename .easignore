@@ -1,0 +1,7 @@
+# Shrink EAS upload; native projects are regenerated on the build server.
+ios/
+android/
+apps/admin/dist/
+apps/admin/node_modules/
+deploy/
+.git/

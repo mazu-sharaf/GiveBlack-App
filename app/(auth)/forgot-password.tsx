@@ -489,7 +489,7 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 4,
     borderRadius: 2,
-    backgroundColor: Colors.progressBarBg,
+    backgroundColor: "rgba(128,128,128,0.25)",
     overflow: "hidden",
   },
   strengthFill: {

@@ -7,6 +7,7 @@ import { Chrome } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { GiveBlackLogo } from "@/components/GiveBlackLogo";
 import { toast } from "sonner";
 
 const fieldClass =
@@ -61,7 +62,11 @@ export default function Login() {
         navigate("/");
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Invalid credentials";
+      let message = err instanceof Error ? err.message : "Invalid credentials";
+      if (/not authorized for admin access/i.test(message)) {
+        message =
+          "This email is not on Staff (admin login). Admin Emails only receives notifications — add the person under Staff for panel access.";
+      }
       toast.error(message);
     } finally {
       setLoading(false);
@@ -71,20 +76,9 @@ export default function Login() {
   return (
     <div className="gb-admin-shell-bg flex min-h-screen items-center justify-center px-4 py-10">
       <Card className="mx-auto w-full max-w-sm border-white/10 shadow-2xl">
-        <CardHeader className="space-y-3 pb-2 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-secondary/70">
-            <img
-              src={`${import.meta.env.BASE_URL}giveblack-icon.png`}
-              alt=""
-              aria-hidden
-              width={48}
-              height={48}
-              className="h-12 w-12 object-cover"
-            />
-          </div>
-          <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Give Black</h1>
-            <p className="text-sm text-muted-foreground">Admin sign in</p>
+        <CardHeader className="space-y-4 pb-2 pt-8 text-center">
+          <div className="flex justify-center">
+            <GiveBlackLogo subtitle="Admin sign in" priority align="center" />
           </div>
         </CardHeader>
         <CardContent>

@@ -195,7 +195,7 @@ bash deploy/deploy.sh
 
 - URL: `https://giveblackapp.com/admin/`
 - Email: `admin@giveblackapp.com`
-- Password: `Admin@123` (change after first login)
+- Password: `<removed: sign in with Google or an email code>` (change after first login)
 
 ---
 

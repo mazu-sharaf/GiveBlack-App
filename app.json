@@ -3,20 +3,21 @@
     "name": "GiveBlack",
     "slug": "giveblack",
     "description": "The go-to app for Black Philanthropy. Created for us, by us. Donate to verified Black-led organizations, track your impact, volunteer, and share campaigns -- all in one place. Give back with purpose.",
-    "version": "2.2.5",
+    "version": "2.3.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "giveblack",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "splash": {
-      "backgroundColor": "#E8F4DC"
+      "resizeMode": "contain",
+      "backgroundColor": "#1cbf72"
     },
     "ios": {
       "supportsTablet": false,
       "usesAppleSignIn": true,
       "appleTeamId": "W5NB3UT9SS",
-      "buildNumber": "34",
+      "buildNumber": "58",
       "bundleIdentifier": "com.giveblack.app",
       "associatedDomains": [
         "applinks:giveblackapp.com",
@@ -36,9 +37,14 @@
     },
     "android": {
       "package": "com.giveblack.app",
-      "versionCode": 34,
+      "versionCode": 42,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION"
+      ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F2D6",
+        "backgroundColor": "#1cbf72",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
@@ -56,6 +62,16 @@
               "scheme": "https",
               "host": "www.giveblackapp.com",
               "pathPrefix": "/link/"
+            },
+            {
+              "scheme": "https",
+              "host": "giveblackapp.com",
+              "pathPattern": "/c/[^/]+"
+            },
+            {
+              "scheme": "https",
+              "host": "www.giveblackapp.com",
+              "pathPattern": "/c/[^/]+"
             }
           ],
           "category": [
@@ -71,19 +87,43 @@
     "plugins": [
       "expo-dev-client",
       [
+        "expo-build-properties",
+        {
+          "ios": {
+            "useFrameworks": "static",
+            "deploymentTarget": "15.4"
+          }
+        }
+      ],
+      [
         "expo-splash-screen",
         {
-          "backgroundColor": "#E8F4DC",
-          "image": "./assets/images/splash-logo-android.png",
-          "imageWidth": 200,
-          "resizeMode": "contain"
+          "backgroundColor": "#1cbf72",
+          "dark": {
+            "backgroundColor": "#131313"
+          },
+          "ios": {
+            "backgroundColor": "#1cbf72",
+            "dark": {
+              "backgroundColor": "#131313"
+            }
+          },
+          "android": {
+            "image": "./assets/images/splash-solid-light.png",
+            "imageWidth": 48,
+            "backgroundColor": "#1cbf72",
+            "dark": {
+              "image": "./assets/images/splash-solid-dark.png",
+              "backgroundColor": "#131313"
+            }
+          }
         }
       ],
       [
         "expo-notifications",
         {
           "icon": "./assets/images/android-icon-monochrome.png",
-          "color": "#2D7A4F",
+          "color": "#1cbf72",
           "defaultChannel": "default",
           "sounds": [],
           "enableBackgroundRemoteNotifications": true

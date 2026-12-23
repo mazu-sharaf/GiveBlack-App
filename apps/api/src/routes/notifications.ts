@@ -184,7 +184,7 @@ export const notificationRoutes: FastifyPluginAsync = async (app) => {
       `insert into device_push_tokens (user_id, expo_push_token, platform)
        values ($1, $2, $3)
        on conflict (expo_push_token)
-       do update set user_id = excluded.user_id, platform = excluded.platform, updated_at = now()`,
+       do update set user_id = excluded.user_id, platform = excluded.platform, disabled_at = null, updated_at = now()`,
       [user.sub, body.token, body.platform]
     );
 

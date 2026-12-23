@@ -31,7 +31,7 @@ bash scripts/production-build.sh
 
 echo "[deploy] Initializing database..."
 DATABASE_URL="$DATABASE_URL" \
-ADMIN_BOOTSTRAP_PASSWORD="${ADMIN_BOOTSTRAP_PASSWORD:-Admin@123}" \
+ADMIN_BOOTSTRAP_PASSWORD="${ADMIN_BOOTSTRAP_PASSWORD:-}" \
 node apps/api/scripts/init-db.mjs
 
 if command -v pm2 &>/dev/null; then

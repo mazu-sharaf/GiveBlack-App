@@ -16,6 +16,10 @@ const schema = z.object({
   STRIPE_PRICE_INSTITUTIONAL: z.string().default("price_1TA2DnBk2z7Pp8h0GFcDMfQ3"),
   STRIPE_PRODUCT_GROWTH: z.string().default("prod_U8Iotu17CesgKO"),
   STRIPE_PRODUCT_INSTITUTIONAL: z.string().default("prod_U8IpZXR2R0SNHb"),
+  /** Free trial days for first-time Growth / Institutional subscriptions. Card required; 0 disables. */
+  STRIPE_GROWTH_TRIAL_DAYS: z.coerce.number().default(7),
+  /** Stripe PMC id (pmc_...) for donation checkout; uses account default if unset. */
+  STRIPE_PAYMENT_METHOD_CONFIGURATION: z.string().optional(),
   CLOUDFLARE_TURNSTILE_SITE_KEY: z.string().optional(),
   CLOUDFLARE_TURNSTILE_SECRET_KEY: z.string().optional(),
   CLOUDFLARE_TURNSTILE_DEV_BYPASS: z.string().optional(),
@@ -40,12 +44,18 @@ const schema = z.object({
   AWS_SECRET_ACCESS_KEY: z.string().optional(),
   SES_FROM_EMAIL: z.string().email().optional(),
   SES_FROM_NAME: z.string().default("GiveBlack"),
+  /** Default Reply-To on outbound mail (falls back to SES_FROM_EMAIL). */
+  SES_REPLY_TO: z.string().email().optional(),
   SES_CONFIGURATION_SET: z.string().optional(),
   ADMIN_EMAIL: z.string().email().optional(),
+  /** Secondary admin notification recipient (charity requests, campaign reviews, etc.). */
+  ADMIN_EMAIL_2: z.string().email().optional(),
   APP_URL: z.string().url().optional(),
   /** Site origin for admin deep links in emails (paths are under /admin/...). Optional; falls back to APP_URL. */
   ADMIN_PANEL_URL: z.string().url().optional(),
   SUPPORT_EMAIL: z.string().email().optional(),
+  /** Temporary: BCC this address on every outbound email (testing). Remove when done. */
+  EMAIL_DEV_COPY: z.string().optional(),
   EMAIL_LOGO_URL: z.string().url().optional(),
   /** Expo access token used for push delivery (preferred name). */
   EXPO_TOKEN: z.string().min(1).optional(),

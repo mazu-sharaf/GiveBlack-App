@@ -2,8 +2,18 @@ import React from "react";
 import { View, Text, StyleSheet, Pressable, ViewStyle } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
+import Animated from "react-native-reanimated";
 import { useThemeColors } from "@/context/ThemeContext";
 import { getCampaignImage } from "@/constants/images";
+import { carouselItemEntering, itemEntering } from "@/lib/motion";
+import {
+  CAMPAIGN_CARD_BODY_MIN_HEIGHT,
+  CAMPAIGN_CARD_IMAGE_HEIGHT,
+  GRID_CAMPAIGN_CARD_BODY_MIN_HEIGHT,
+  GRID_CAMPAIGN_CARD_IMAGE_HEIGHT,
+  getCampaignCardHeight,
+  getGridCampaignCardHeight,
+} from "@/lib/campaign-card-layout";
 
 interface CampaignCardProps {
   id: string;
@@ -19,6 +29,8 @@ interface CampaignCardProps {
   onToggleFavorite?: () => void;
   onPress?: () => void;
   style?: ViewStyle;
+  animate?: boolean;
+  layout?: "carousel" | "list" | "grid";
 }
 
 export default function CampaignCard({
@@ -35,6 +47,8 @@ export default function CampaignCard({
   onToggleFavorite,
   onPress,
   style,
+  animate = true,
+  layout = "carousel",
 }: CampaignCardProps) {
   const c = useThemeColors();
   const pct = goal > 0 ? Math.min((raised / goal) * 100, 100) : 0;
@@ -42,17 +56,25 @@ export default function CampaignCard({
     ? { uri: mainImageUrl }
     : getCampaignImage(index);
 
-  return (
+  const isGrid = layout === "grid";
+  const imageHeight = isGrid ? GRID_CAMPAIGN_CARD_IMAGE_HEIGHT : CAMPAIGN_CARD_IMAGE_HEIGHT;
+  const bodyMinHeight = isGrid ? GRID_CAMPAIGN_CARD_BODY_MIN_HEIGHT : CAMPAIGN_CARD_BODY_MIN_HEIGHT;
+  const cardHeight = isGrid ? getGridCampaignCardHeight() : getCampaignCardHeight();
+
+  const entering =
+    layout === "carousel" ? carouselItemEntering(index) : itemEntering(index);
+
+  const card = (
     <Pressable
       onPress={onPress}
       style={[
         styles.card,
-        { backgroundColor: c.cardBg, shadowColor: c.cardShadow },
+        { backgroundColor: c.cardBg, shadowColor: c.cardShadow, height: cardHeight },
         compact && styles.cardCompact,
-        style,
+        !animate && style,
       ]}
     >
-      <View style={[styles.imageWrap, compact && styles.imageWrapCompact]}>
+      <View style={[styles.imageWrap, { height: imageHeight }, compact && styles.imageWrapCompact]}>
         <Image
           source={imageSource}
           style={styles.image}
@@ -64,7 +86,7 @@ export default function CampaignCard({
         />
         {onToggleFavorite && (
           <Pressable
-            style={styles.heartBtn}
+            style={[styles.heartBtn, isGrid && styles.heartBtnGrid]}
             onPress={(e) => {
               e.stopPropagation();
               onToggleFavorite();
@@ -72,29 +94,33 @@ export default function CampaignCard({
           >
             <Ionicons
               name={isFavorite ? "heart" : "heart-outline"}
-              size={compact ? 16 : 18}
+              size={isGrid ? 14 : compact ? 16 : 18}
               color={isFavorite ? c.green : "#FFFFFF"}
             />
           </Pressable>
         )}
       </View>
-      <View style={styles.body}>
+      <View style={[styles.body, { minHeight: bodyMinHeight }]}>
         <Text
-          style={[styles.title, { color: c.text }]}
-          numberOfLines={compact ? 1 : 2}
+          style={[
+            styles.title,
+            isGrid && styles.titleGrid,
+            { color: c.text },
+          ]}
+          numberOfLines={2}
         >
           {title}
         </Text>
-        {orgName && (
+        {!isGrid ? (
           <Text
             style={[styles.orgName, { color: c.textMuted }]}
             numberOfLines={1}
           >
-            {orgName}
+            {orgName || " "}
           </Text>
-        )}
+        ) : null}
         <View
-          style={[styles.progressBar, { backgroundColor: c.border }]}
+          style={[styles.progressBar, isGrid && styles.progressBarGrid, { backgroundColor: c.border }]}
         >
           <View
             style={[
@@ -103,25 +129,40 @@ export default function CampaignCard({
             ]}
           />
         </View>
-        <View style={styles.footerRow}>
-          <Text style={[styles.raisedText, { color: c.text }]}>
-            ${raised.toLocaleString()}{" "}
-            <Text style={[styles.goalText, { color: c.textMuted }]}>
-              / ${goal.toLocaleString()}
+        {isGrid ? (
+          <Text style={[styles.gridPct, { color: c.green }]}>{pct.toFixed(0)}% raised</Text>
+        ) : (
+          <View style={styles.footerRow}>
+            <Text style={[styles.raisedText, { color: c.text }]}>
+              ${raised.toLocaleString()}{" "}
+              <Text style={[styles.goalText, { color: c.textMuted }]}>
+                / ${goal.toLocaleString()}
+              </Text>
             </Text>
-          </Text>
-          {typeof donors === "number" && (
-            <Text style={[styles.donorsText, { color: c.textMuted }]}>
-              {donors} donors
-            </Text>
-          )}
-        </View>
+            {typeof donors === "number" && (
+              <Text style={[styles.donorsText, { color: c.textMuted }]}>
+                {donors} donors
+              </Text>
+            )}
+          </View>
+        )}
       </View>
     </Pressable>
+  );
+
+  if (!animate) return card;
+
+  return (
+    <Animated.View entering={entering} style={[styles.cardShell, { height: cardHeight }, style]}>
+      {card}
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
+  cardShell: {
+    overflow: "hidden",
+  },
   card: {
     borderRadius: 18,
     overflow: "hidden",
@@ -129,13 +170,13 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.08,
     shadowRadius: 8,
     elevation: 2,
+    width: "100%",
   },
   cardCompact: {
     flexDirection: "row",
   },
   imageWrap: {
     width: "100%",
-    height: 160,
     position: "relative",
   },
   imageWrapCompact: {
@@ -157,17 +198,36 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  heartBtnGrid: {
+    top: 8,
+    right: 8,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+  },
   body: {
     padding: 14,
+    flexGrow: 1,
+    justifyContent: "flex-start",
   },
   title: {
     fontFamily: "SpaceGrotesk_600SemiBold",
     fontSize: 14,
+    lineHeight: 20,
+    minHeight: 40,
     marginBottom: 4,
+  },
+  titleGrid: {
+    fontSize: 12,
+    lineHeight: 18,
+    minHeight: 36,
+    paddingHorizontal: 0,
   },
   orgName: {
     fontFamily: "SpaceGrotesk_400Regular",
     fontSize: 12,
+    lineHeight: 16,
+    minHeight: 16,
     marginBottom: 8,
   },
   progressBar: {
@@ -175,6 +235,11 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     overflow: "hidden",
     marginBottom: 8,
+  },
+  progressBarGrid: {
+    height: 4,
+    borderRadius: 2,
+    marginBottom: 6,
   },
   progressFill: {
     height: "100%",
@@ -195,6 +260,10 @@ const styles = StyleSheet.create({
   },
   donorsText: {
     fontFamily: "SpaceGrotesk_400Regular",
+    fontSize: 11,
+  },
+  gridPct: {
+    fontFamily: "SpaceGrotesk_500Medium",
     fontSize: 11,
   },
 });

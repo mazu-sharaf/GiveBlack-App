@@ -59,7 +59,7 @@ export default function CommunityCampaignDetailScreen() {
     setDonating(true);
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (session?.accessToken) headers["Authorization"] = `Bearer ${session.accessToken}`;
       const res = await fetch(`${baseUrl}api/community-campaigns/${id}/donate`, {
         method: "POST",
         headers,
@@ -86,7 +86,7 @@ export default function CommunityCampaignDetailScreen() {
       Alert.alert("Required", "Please enter a reason for the report.");
       return;
     }
-    if (!session?.access_token) {
+    if (!session?.accessToken) {
       Alert.alert("Sign in required", "You must be signed in to report.");
       return;
     }
@@ -96,7 +96,7 @@ export default function CommunityCampaignDetailScreen() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
+          Authorization: `Bearer ${session.accessToken}`,
         },
         body: JSON.stringify({ reason: reportReason.trim() }),
       });
@@ -190,7 +190,7 @@ export default function CommunityCampaignDetailScreen() {
             </Pressable>
           </View>
 
-          {session?.access_token && (
+          {session?.accessToken && (
             <View style={styles.section}>
               {!showReport ? (
                 <Pressable onPress={() => setShowReport(true)}>

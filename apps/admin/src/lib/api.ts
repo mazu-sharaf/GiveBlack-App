@@ -2,30 +2,28 @@ const TOKEN_KEY = "gb_admin_api_token";
 
 /**
  * Browser base for paths like `/api/admin/...`.
- * Production often uses `https://domain/app` so requests are `/app/api/...` (nginx strips `/app` before Node).
- * Local Node serves `/api` at the origin root — `http://localhost:5000/app/api/...` returns 404. In dev,
- * strip a trailing `/app` from `VITE_API_URL`. On admin.giveblackapp.com, same-origin `/app` is used when unset.
+ * Production admin SPA runs on admin.giveblackapp.com — API is always same-host `/app` (nginx → Node).
+ * Local dev: Node serves `/api` at origin root; strip trailing `/app` from localhost VITE_API_URL when needed.
  */
-/** Base URL for `/api/...` (e.g. `https://giveblackapp.com/app` or `http://localhost:5001`). */
 export function getApiBaseUrl(): string {
-  let base = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/$/, "");
-  // Local Node serves `/api` at origin; `/app` is nginx-only. Strip only for localhost dev bases.
-  if (
-    import.meta.env.DEV &&
-    base.endsWith("/app") &&
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/app$/i.test(base)
-  ) {
-    base = base.slice(0, -4);
-  }
-  if (
-    !base &&
-    import.meta.env.PROD &&
-    typeof window !== "undefined" &&
-    window.location.hostname === "admin.giveblackapp.com"
-  ) {
+  if (typeof window !== "undefined") {
+    if (import.meta.env.PROD) {
+      return `${window.location.origin}/app`.replace(/\/$/, "");
+    }
+
+    let base = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/$/, "");
+    if (
+      base.endsWith("/app") &&
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/app$/i.test(base)
+    ) {
+      base = base.slice(0, -4);
+    }
+    if (base) return base;
     return `${window.location.origin}/app`.replace(/\/$/, "");
   }
-  return base;
+
+  let base = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/$/, "");
+  return base || "https://admin.giveblackapp.com/app";
 }
 
 /**
@@ -95,14 +93,28 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getApiToken();
   const url = `${getApiBaseUrl()}${path}`;
   const hasJsonBody = options.body !== undefined && options.body !== null;
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(hasJsonBody ? { "Content-Type": "application/json" } : {}),
-      ...options.headers,
-    },
-  });
+  const controller = new AbortController();
+  const timeoutMs = 30_000;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(hasJsonBody ? { "Content-Type": "application/json" } : {}),
+        ...options.headers,
+      },
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Request timed out. Check your connection and hard-refresh the admin panel.");
+    }
+    throw new Error("Unable to reach server. Please try again.");
+  } finally {
+    clearTimeout(timeout);
+  }
   if (res.status === 401) {
     setApiToken(null);
     localStorage.removeItem("gb_admin_auth");
@@ -110,6 +122,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new Error("Session expired. Please log in again.");
   }
   if (!res.ok) {
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("text/html")) {
+      throw new Error(
+        "Admin API returned HTML instead of JSON. Hard-refresh the page (Ctrl+Shift+R). If this persists, the API URL may be misconfigured.",
+      );
+    }
     const err = (await res.json().catch(() => ({}))) as unknown;
     const e = err as Record<string, unknown>;
     const raw =
@@ -190,7 +208,7 @@ export async function startAdminEmailOtp(email: string): Promise<{ success: bool
 }
 
 export async function verifyAdminEmailOtp(email: string, code: string) {
-  const res = await request<{ success: boolean; token: string; role: string; name: string }>("/api/admin/login/otp/verify", {
+  const res = await request<{ success: boolean; token: string; role: string; name: string; email?: string }>("/api/admin/login/otp/verify", {
     method: "POST",
     body: JSON.stringify({ email, code }),
   });
@@ -199,7 +217,7 @@ export async function verifyAdminEmailOtp(email: string, code: string) {
 }
 
 export async function verifyGoogleAdmin(idToken: string) {
-  const res = await request<{ success: boolean; token: string; role: string; name: string }>("/api/admin/auth/google/verify", {
+  const res = await request<{ success: boolean; token: string; role: string; name: string; email?: string }>("/api/admin/auth/google/verify", {
     method: "POST",
     body: JSON.stringify({ idToken }),
   });
@@ -536,6 +554,81 @@ export async function fetchDonations(params?: {
   }>(`/api/admin/donations?${q}`);
 }
 
+export async function bulkDeleteDonations(ids: string[], opts?: { force?: boolean }) {
+  return request<{
+    success: boolean;
+    deleted: number;
+    deletedIds: string[];
+    skipped: Array<{ id: string; reason: string }>;
+    notFound: string[];
+  }>("/api/admin/donations/bulk-delete", {
+    method: "POST",
+    body: JSON.stringify({ ids, force: Boolean(opts?.force) }),
+  });
+}
+
+export interface DemoRankEntry {
+  id: string;
+  user_id: string;
+  amount: string | number;
+  donation_count: number;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+  donor_name: string | null;
+  donor_email: string | null;
+  avatar_url?: string | null;
+}
+
+export async function fetchDemoRankDonations(params?: { page?: number; limit?: number; search?: string }) {
+  const q = new URLSearchParams();
+  if (params?.page) q.set("page", String(params.page));
+  if (params?.limit) q.set("limit", String(params.limit));
+  if (params?.search) q.set("search", params.search);
+  return request<{
+    entries: DemoRankEntry[];
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  }>(`/api/admin/demo-rank-donations?${q}`);
+}
+
+export async function createDemoRankDonation(body: {
+  user_id: string;
+  amount: number;
+  donation_count?: number;
+  note?: string | null;
+}) {
+  return request<{ success: boolean; entry: DemoRankEntry }>("/api/admin/demo-rank-donations", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function updateDemoRankDonation(
+  id: string,
+  body: { amount?: number; donation_count?: number; note?: string | null }
+) {
+  return request<{ success: boolean; entry: DemoRankEntry }>(`/api/admin/demo-rank-donations/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteDemoRankDonation(id: string) {
+  return request<{ success: boolean; id: string }>(`/api/admin/demo-rank-donations/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function searchDemoRankDonors(query: string) {
+  const q = new URLSearchParams({ q: query });
+  return request<{
+    users: Array<{ id: string; full_name: string | null; email: string; avatar_url?: string | null }>;
+  }>(`/api/admin/demo-rank-donations/donor-search?${q}`);
+}
+
 /** Ask Stripe for payment status and mark succeeded donations that were stuck `pending` (missed webhooks / legacy `cs_` ids). */
 export async function reconcilePendingDonationsWithStripe() {
   return request<{
@@ -764,6 +857,27 @@ export async function sendTestToAllAdminEmails(): Promise<{ sent: number; failed
     { method: "POST" }
   );
   return { sent: res.sent, failed: res.failed, total: res.total };
+}
+
+export type OrgInvitationInfo = {
+  signupUrl: string;
+  loginUrl: string;
+};
+
+export async function getOrgInvitationInfo(): Promise<OrgInvitationInfo> {
+  return request<OrgInvitationInfo>("/api/admin/org-invitations/info");
+}
+
+export async function sendOrgInvitation(input: {
+  email: string;
+  contactName?: string;
+  organizationName?: string;
+  personalMessage?: string;
+}): Promise<{ success: boolean; message: string; signupUrl: string }> {
+  return request<{ success: boolean; message: string; signupUrl: string }>("/api/admin/org-invitations/send", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 export async function invokeFunction<T = unknown>(name: string, body: unknown = {}): Promise<T> {
