@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
 import { fetchLedger } from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader, StatCard, formatUsd } from "@/components/admin-ui";
+import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { BookOpen, ChevronLeft, ChevronRight, DollarSign, Building2, Landmark, Leaf } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { format } from "date-fns";
+
+const ACCOUNT: Record<string, string> = { platform: "GiveBlack fee", org: "Organization", ecosystem: "Black education", endowment: "Endowment" };
 
 interface AccountSummary {
   platform: number;
@@ -48,48 +51,31 @@ export default function LedgerPage() {
 
   const totalPages = Math.ceil(total / limit);
 
-  const summaryCards = [
-    { title: "Platform Revenue", value: summary.platform, icon: DollarSign, color: "text-primary", bg: "bg-primary/10" },
-    { title: "Organization Payouts", value: summary.org, icon: Building2, color: "text-blue-500", bg: "bg-blue-500/10" },
-    { title: "Endowment Fund", value: summary.endowment, icon: Landmark, color: "text-purple-500", bg: "bg-purple-500/10" },
-    { title: "Ecosystem / Reinvest", value: summary.ecosystem, icon: Leaf, color: "text-cyan-500", bg: "bg-cyan-500/10" },
+  const cards: [string, number][] = [
+    ["GiveBlack fees", summary.platform],
+    ["Organizations", summary.org],
+    ["Black education", summary.ecosystem],
+    ["Endowment", summary.endowment],
   ];
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold flex items-center gap-2"><BookOpen className="h-6 w-6" /> Ledger</h2>
-          <p className="text-sm text-muted-foreground mt-1">{total} entries</p>
-        </div>
+        <PageHeader title="Ledger" subtitle={`How every donated dollar is divided. ${total.toLocaleString()} entries.`} />
         <Select value={accountType} onValueChange={(v) => { setAccountType(v); setPage(1); }}>
           <SelectTrigger className="w-[160px]"><SelectValue placeholder="Account Type" /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All Types</SelectItem>
-            <SelectItem value="platform">Platform</SelectItem>
-            <SelectItem value="org">Organization</SelectItem>
-            <SelectItem value="ecosystem">Ecosystem</SelectItem>
+            <SelectItem value="all">Everything</SelectItem>
+            <SelectItem value="platform">GiveBlack fees</SelectItem>
+            <SelectItem value="org">Organizations</SelectItem>
+            <SelectItem value="ecosystem">Black education</SelectItem>
             <SelectItem value="endowment">Endowment</SelectItem>
           </SelectContent>
         </Select>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {summaryCards.map((c) => (
-          <Card key={c.title}>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-medium text-muted-foreground">{c.title}</CardTitle>
-              <div className={`h-8 w-8 rounded-lg ${c.bg} flex items-center justify-center`}>
-                <c.icon className={`h-4 w-4 ${c.color}`} />
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className={`text-xl font-bold ${c.value >= 0 ? "text-primary" : "text-red-400"}`}>
-                ${Math.abs(c.value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </div>
-            </CardContent>
-          </Card>
-        ))}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {cards.map(([label, value]) => <StatCard key={label} label={label} value={formatUsd(Number(value))} />)}
       </div>
 
       <Card>
@@ -102,9 +88,10 @@ export default function LedgerPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Date</TableHead>
-                    <TableHead>Account Type</TableHead>
+                    <TableHead>Goes to</TableHead>
+                    <TableHead>Organization</TableHead>
                     <TableHead className="text-right">Amount</TableHead>
-                    <TableHead>Released</TableHead>
+                    <TableHead>Paid out</TableHead>
                     <TableHead>Donation ID</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -114,27 +101,28 @@ export default function LedgerPage() {
                     return (
                       <TableRow key={String(e.id)}>
                         <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                          {e.created_at ? format(new Date(e.created_at as string), "MMM d, yyyy HH:mm") : "--"}
+                          {e.created_at ? format(new Date(e.created_at as string), "MMM d, yyyy HH:mm") : "-"}
                         </TableCell>
                         <TableCell>
-                          <Badge variant="outline">{String(e.account_type || "--")}</Badge>
+                          {ACCOUNT[String(e.account_type)] || String(e.account_type || "-")}
                         </TableCell>
+                        <TableCell className="text-muted-foreground">{String(e.org_name || "-")}</TableCell>
                         <TableCell className={`text-right font-medium ${amt >= 0 ? "text-primary" : "text-red-400"}`}>
-                          {amt >= 0 ? "+" : "-"}${Math.abs(amt).toFixed(2)}
+                          {formatUsd(amt)}
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline" className={e.released ? "bg-primary/20 text-primary border-primary/30" : "bg-amber-500/20 text-amber-400 border-amber-500/30"}>
-                            {e.released ? "Released" : "Held"}
+                            {e.released ? "Yes" : "Not yet"}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-muted-foreground text-xs font-mono truncate max-w-[120px]">
-                          {e.donation_id ? String(e.donation_id).slice(0, 12) + "..." : "--"}
+                          {e.donation_id ? String(e.donation_id).slice(0, 12) + "..." : "-"}
                         </TableCell>
                       </TableRow>
                     );
                   })}
                   {entries.length === 0 && (
-                    <TableRow><TableCell colSpan={5} className="text-center py-8 text-muted-foreground">No ledger entries</TableCell></TableRow>
+                    <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">No ledger entries</TableCell></TableRow>
                   )}
                 </TableBody>
               </Table>
@@ -145,11 +133,11 @@ export default function LedgerPage() {
 
       {totalPages > 1 && (
         <div className="flex items-center justify-center gap-2">
-          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+          <Button variant="outline" size="sm" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
             <ChevronLeft className="h-4 w-4" />
           </Button>
           <span className="text-sm text-muted-foreground">Page {page} of {totalPages}</span>
-          <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+          <Button variant="outline" size="sm" aria-label="Next page" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
             <ChevronRight className="h-4 w-4" />
           </Button>
         </div>

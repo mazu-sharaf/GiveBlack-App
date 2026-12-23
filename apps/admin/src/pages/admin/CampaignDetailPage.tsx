@@ -524,7 +524,7 @@ export default function CampaignDetailPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="flex items-start gap-3 min-w-0 flex-1">
-          <Button variant="ghost" size="icon" onClick={() => navigate("/campaigns")} className="shrink-0">
+          <Button variant="ghost" size="icon" aria-label="Back to campaigns" onClick={() => navigate("/campaigns")} className="shrink-0">
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div className="min-w-0 flex-1">
@@ -773,7 +773,7 @@ export default function CampaignDetailPage() {
                     <div key={img.id} className="relative group rounded-lg overflow-hidden border border-border">
                       <img src={resolveImageUrl(img.image_url)} alt={img.caption || ""} className="w-full h-32 object-cover" />
                       <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                        <Button variant="destructive" size="icon" className="h-8 w-8" onClick={() => void removeGalleryImage(img.id)}>
+                        <Button variant="destructive" size="icon" aria-label="Remove photo" className="h-8 w-8" onClick={() => void removeGalleryImage(img.id)}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>
@@ -808,6 +808,7 @@ export default function CampaignDetailPage() {
                   <Button
                     variant="destructive"
                     size="icon"
+                    aria-label="Remove cover image"
                     className="absolute top-2 right-2 h-8 w-8"
                     onClick={() => update("main_image_url", "")}
                   >

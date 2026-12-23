@@ -133,12 +133,12 @@ export default function CommunityCampaignDetailPage() {
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-            <div><span className="text-muted-foreground">Creator:</span> <span className="font-medium">{creator?.name || creator?.email || "--"}</span></div>
+            <div><span className="text-muted-foreground">Creator:</span> <span className="font-medium">{creator?.name || creator?.email || "-"}</span></div>
             <div><span className="text-muted-foreground">Goal:</span> <span className="font-medium">${Number(campaign.goal || campaign.goal_amount || 0).toLocaleString()}</span></div>
             <div><span className="text-muted-foreground">Raised:</span> <span className="font-medium text-primary">${Number(campaign.raised || campaign.raised_amount || 0).toLocaleString()}</span></div>
             <div><span className="text-muted-foreground">Donors:</span> <span className="font-medium">{campaign.donor_count ?? 0}</span></div>
           </div>
-          <p className="text-xs text-muted-foreground">Created {campaign.created_at ? format(new Date(campaign.created_at), "PPpp") : "--"}</p>
+          <p className="text-xs text-muted-foreground">Created {campaign.created_at ? format(new Date(campaign.created_at), "PPpp") : "-"}</p>
         </CardContent>
       </Card>
 
@@ -192,7 +192,7 @@ export default function CommunityCampaignDetailPage() {
                     <p><strong>Reason:</strong> {r.reason}</p>
                     <Badge variant="outline">{r.status}</Badge>
                   </div>
-                  <p className="text-muted-foreground text-xs">{r.reporter_name || ""} -- {r.created_at ? format(new Date(r.created_at), "PPpp") : ""}</p>
+                  <p className="text-muted-foreground text-xs">{r.reporter_name || "Unknown"}, {r.created_at ? format(new Date(r.created_at), "PPpp") : ""}</p>
                   <div className="flex gap-2 items-end">
                     <Textarea placeholder="Admin notes" value={reportNotes[r.id] ?? r.admin_notes ?? ""} onChange={(e) => setReportNotes((n) => ({ ...n, [r.id]: e.target.value }))} className="min-h-[60px] flex-1" />
                     <div className="flex flex-col gap-1">

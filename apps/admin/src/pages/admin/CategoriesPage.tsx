@@ -200,12 +200,12 @@ export default function CategoriesPage() {
                   </div>
                 </div>
                 <div className="flex gap-1 shrink-0">
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(cat)}>
+                  <Button variant="ghost" size="icon" aria-label={`Edit ${cat.name}`} className="h-8 w-8" onClick={() => openEdit(cat)}>
                     <Pencil className="h-3.5 w-3.5" />
                   </Button>
                   <AlertDialog>
                     <AlertDialogTrigger asChild>
-                      <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive">
+                      <Button variant="ghost" size="icon" aria-label={`Delete ${cat.name}`} className="h-8 w-8 text-destructive">
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </AlertDialogTrigger>

@@ -95,8 +95,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
         `select c.id, c.title, c.description, c.story, c.about, c.main_image_url,
                 c.location, c.goal,
                 c.featured,
-                (coalesce(c.raised, 0) + coalesce(cd.raised, 0)) as raised,
-                (coalesce(c.donor_count, 0) + coalesce(cd.donor_count, 0))::int as donor_count,
+                coalesce(c.raised, 0)::numeric as raised,
+                coalesce(c.donor_count, 0)::int as donor_count,
                 c.status,
                 c.organization_id, c.created_at,
                 o.name as org_name, o.image_url as org_image_url,
@@ -106,12 +106,6 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
          from campaigns c
          join organizations o on o.id = c.organization_id
          left join categories cat on cat.id = o.category_id
-         left join lateral (
-           select coalesce(sum(d.amount), 0)::numeric as raised,
-                  count(*)::int as donor_count
-           from donations d
-           where d.campaign_id = c.id and d.status = 'succeeded'
-         ) cd on true
          where ${w}
          order by c.featured desc, c.created_at desc
          limit 200`,
@@ -131,8 +125,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
         `select c.id, c.title, c.description, c.story, c.about, c.main_image_url,
                 c.location, c.goal,
                 c.featured,
-                (coalesce(c.raised, 0) + coalesce(cd.raised, 0)) as raised,
-                (coalesce(c.donor_count, 0) + coalesce(cd.donor_count, 0))::int as donor_count,
+                coalesce(c.raised, 0)::numeric as raised,
+                coalesce(c.donor_count, 0)::int as donor_count,
                 c.status,
                 c.organization_id, c.created_at,
                 o.name as org_name, o.image_url as org_image_url,
@@ -142,14 +136,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
          from campaigns c
          join organizations o on o.id = c.organization_id
          left join lateral (
-           select coalesce(sum(d.amount), 0)::numeric as raised,
-                  count(*)::int as donor_count
-           from donations d
-           where d.campaign_id = c.id and d.status = 'succeeded'
-         ) cd on true
-         left join lateral (
            select tier from org_subscriptions
-           where org_id = o.id and status = 'active'
+           where org_id = o.id and status in ('active', 'trialing')
            order by created_at desc limit 1
          ) s on true
          where c.id = $1
@@ -229,7 +217,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
          from organizations o
          left join lateral (
            select tier from org_subscriptions
-           where org_id = o.id and status = 'active'
+           where org_id = o.id and status in ('active', 'trialing')
            order by created_at desc limit 1
          ) s on true
          where o.id = $1
@@ -242,16 +230,10 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
       const campResult = await db.query(
         `select c.id, c.title, c.description, c.main_image_url, c.goal,
-                (coalesce(c.raised, 0) + coalesce(cd.raised, 0)) as raised,
-                (coalesce(c.donor_count, 0) + coalesce(cd.donor_count, 0))::int as donor_count,
+                coalesce(c.raised, 0)::numeric as raised,
+                coalesce(c.donor_count, 0)::int as donor_count,
                 c.status
          from campaigns c
-         left join lateral (
-           select coalesce(sum(d.amount), 0)::numeric as raised,
-                  count(*)::int as donor_count
-           from donations d
-           where d.campaign_id = c.id and d.status = 'succeeded'
-         ) cd on true
          where c.organization_id = $1 and c.status = 'active'
          order by c.created_at desc`,
         [id]

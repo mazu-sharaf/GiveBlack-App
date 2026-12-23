@@ -152,22 +152,22 @@ export default function StaffPage() {
                 <TableBody>
                   {staffList.map((s) => (
                     <TableRow key={s.id}>
-                      <TableCell className="font-medium">{s.full_name || "--"}</TableCell>
+                      <TableCell className="font-medium">{s.full_name || "-"}</TableCell>
                       <TableCell className="text-muted-foreground">{s.email}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className={ROLE_COLORS[s.role] || ""}>{s.role}</Badge>
                       </TableCell>
                       <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {s.created_at ? format(new Date(s.created_at), "MMM d, yyyy") : "--"}
+                        {s.created_at ? format(new Date(s.created_at), "MMM d, yyyy") : "-"}
                       </TableCell>
                       <TableCell>
                         <div className="flex gap-1">
-                          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(s)}>
+                          <Button variant="ghost" size="icon" aria-label={`Edit ${s.email}`} className="h-8 w-8" onClick={() => openEdit(s)}>
                             <Pencil className="h-3.5 w-3.5" />
                           </Button>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive">
+                              <Button variant="ghost" size="icon" aria-label={`Remove ${s.email}`} className="h-8 w-8 text-destructive">
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
                             </AlertDialogTrigger>

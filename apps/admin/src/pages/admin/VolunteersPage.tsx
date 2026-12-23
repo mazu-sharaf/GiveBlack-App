@@ -97,7 +97,7 @@ export default function VolunteersPage() {
   const getOrgName = (vol: Volunteer) => {
     if (vol.org_name) return vol.org_name;
     if (vol.org_id) return orgs.find((o) => o.id === vol.org_id)?.name || vol.org_id;
-    return "--";
+    return "-";
   };
 
   const getCampaignName = (vol: Volunteer) => {
@@ -176,9 +176,9 @@ export default function VolunteersPage() {
                 <TableBody>
                   {volunteers.map((v) => (
                     <TableRow key={v.id}>
-                      <TableCell className="font-medium">{v.name || "--"}</TableCell>
-                      <TableCell className="text-muted-foreground">{v.email || "--"}</TableCell>
-                      <TableCell className="text-muted-foreground truncate max-w-[180px]">{v.skills || "--"}</TableCell>
+                      <TableCell className="font-medium">{v.name || "-"}</TableCell>
+                      <TableCell className="text-muted-foreground">{v.email || "-"}</TableCell>
+                      <TableCell className="text-muted-foreground truncate max-w-[180px]">{v.skills || "-"}</TableCell>
                       <TableCell>
                         <Select value={v.status || "pending"} onValueChange={(val) => handleStatusChange(v.id, val)}>
                           <SelectTrigger className="w-[110px] h-8 text-xs">
@@ -209,7 +209,7 @@ export default function VolunteersPage() {
                         {getCampaignName(v)}
                       </TableCell>
                       <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {v.created_at ? format(new Date(v.created_at), "MMM d, yyyy") : "--"}
+                        {v.created_at ? format(new Date(v.created_at), "MMM d, yyyy") : "-"}
                       </TableCell>
                     </TableRow>
                   ))}

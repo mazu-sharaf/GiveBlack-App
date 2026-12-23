@@ -403,11 +403,11 @@ export default function OrganizationDetailPage() {
             </div>
             <div className="flex items-center gap-4 pb-1">
               <div className="flex items-center gap-2">
-                <Switch checked={form.featured} onCheckedChange={(v) => set("featured", v)} />
+                <Switch aria-label="Featured" checked={form.featured} onCheckedChange={(v) => set("featured", v)} />
                 <Label>Featured</Label>
               </div>
               <div className="flex items-center gap-2">
-                <Switch checked={form.verified} onCheckedChange={(v) => set("verified", v)} />
+                <Switch aria-label="Verified" checked={form.verified} onCheckedChange={(v) => set("verified", v)} />
                 <Label>Verified</Label>
               </div>
             </div>
@@ -476,7 +476,7 @@ export default function OrganizationDetailPage() {
                     <p className="text-sm font-medium">{item.label}</p>
                     <p className="text-xs text-muted-foreground">{item.desc}</p>
                   </div>
-                  <Switch checked={Boolean((form as Record<string, unknown>)[item.key])} onCheckedChange={(v) => set(item.key, v)} />
+                  <Switch aria-label={item.label} checked={Boolean((form as Record<string, unknown>)[item.key])} onCheckedChange={(v) => set(item.key, v)} />
                 </div>
               ))}
             </div>

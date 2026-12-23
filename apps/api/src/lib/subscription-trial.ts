@@ -20,7 +20,9 @@ export const growthTrialDaysConfigured = subscriptionTrialDaysConfigured;
 export async function isSubscriptionTrialEligible(orgId: string): Promise<boolean> {
   if (subscriptionTrialDaysConfigured() <= 0) return false;
   const prior = await db.query(
-    `select 1 from org_subscriptions where org_id = $1 and stripe_subscription_id is not null limit 1`,
+    `select 1 from org_subscriptions where org_id = $1 and stripe_subscription_id is not null
+       and status not in ('incomplete', 'incomplete_expired')
+     limit 1`,
     [orgId]
   );
   return !(prior.rowCount && prior.rowCount > 0);

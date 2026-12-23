@@ -267,15 +267,15 @@ export default function CharityRequestsPage() {
                 <TableBody>
                   {requests.map((r) => (
                     <TableRow key={r.id}>
-                      <TableCell className="font-medium">{r.charity_name || "--"}</TableCell>
+                      <TableCell className="font-medium">{r.charity_name || "-"}</TableCell>
                       <TableCell className="text-muted-foreground whitespace-nowrap">{r.category || "-"}</TableCell>
-                      <TableCell className="text-muted-foreground whitespace-nowrap">{r.contact_email || "--"}</TableCell>
-                      <TableCell className="text-muted-foreground truncate max-w-[200px]">{r.description?.slice(0, 80) || "--"}</TableCell>
+                      <TableCell className="text-muted-foreground whitespace-nowrap">{r.contact_email || "-"}</TableCell>
+                      <TableCell className="text-muted-foreground truncate max-w-[200px]">{r.description?.slice(0, 80) || "-"}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className={statusColors[r.status] || ""}>{r.status}</Badge>
                       </TableCell>
                       <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {r.created_at ? format(new Date(r.created_at), "MMM d, yyyy") : "--"}
+                        {r.created_at ? format(new Date(r.created_at), "MMM d, yyyy") : "-"}
                       </TableCell>
                       <TableCell>
                         <Button
@@ -306,17 +306,17 @@ export default function CharityRequestsPage() {
       <Dialog open={!!reviewRequest} onOpenChange={() => { setReviewRequest(null); setOrgIdForReview(null); setOrgSubForReview(null); }}>
         <DialogContent className="w-[95vw] max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Review Request: {reviewRequest?.charity_name || "--"}</DialogTitle>
+            <DialogTitle>Review Request: {reviewRequest?.charity_name || "-"}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div><strong>Contact Name:</strong><br />{reviewRequest?.contact_name || "--"}</div>
-              <div><strong>Contact Email:</strong><br />{reviewRequest?.contact_email || "--"}</div>
-              <div><strong>Phone:</strong><br />{reviewRequest?.contact_phone || "--"}</div>
+              <div><strong>Contact Name:</strong><br />{reviewRequest?.contact_name || "-"}</div>
+              <div><strong>Contact Email:</strong><br />{reviewRequest?.contact_email || "-"}</div>
+              <div><strong>Phone:</strong><br />{reviewRequest?.contact_phone || "-"}</div>
               <div><strong>Category:</strong><br />{reviewRequest?.category || "-"}</div>
             </div>
-            <div><strong>Website:</strong> {reviewRequest?.website || "--"}</div>
-            <div><strong>Description:</strong><br />{reviewRequest?.description || "--"}</div>
+            <div><strong>Website:</strong> {reviewRequest?.website || "-"}</div>
+            <div><strong>Description:</strong><br />{reviewRequest?.description || "-"}</div>
             <div className="border-t border-border pt-3 space-y-2">
               <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Payout / verification</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

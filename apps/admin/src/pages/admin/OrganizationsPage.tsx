@@ -196,10 +196,10 @@ export default function OrganizationsPage() {
         </div>
         <div className="flex items-center gap-2">
           <div className="flex border border-border rounded-md">
-            <Button variant={viewMode === "table" ? "secondary" : "ghost"} size="icon" className="h-8 w-8 rounded-r-none" onClick={() => setViewMode("table")}>
+            <Button variant={viewMode === "table" ? "secondary" : "ghost"} size="icon" aria-label="Table view" className="h-8 w-8 rounded-r-none" onClick={() => setViewMode("table")}>
               <List className="h-4 w-4" />
             </Button>
-            <Button variant={viewMode === "card" ? "secondary" : "ghost"} size="icon" className="h-8 w-8 rounded-l-none" onClick={() => setViewMode("card")}>
+            <Button variant={viewMode === "card" ? "secondary" : "ghost"} size="icon" aria-label="Card view" className="h-8 w-8 rounded-l-none" onClick={() => setViewMode("card")}>
               <LayoutGrid className="h-4 w-4" />
             </Button>
           </div>
@@ -351,7 +351,7 @@ export default function OrganizationsPage() {
                             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={(e) => { e.stopPropagation(); navigate(`/campaigns?org=${org.id}`); }} title="View campaigns">
                               <Megaphone className="h-4 w-4" />
                             </Button>
-                            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={(e) => { e.stopPropagation(); navigate(`/donations?org=${org.id}`); }} title="View donations">
+                            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={(e) => { e.stopPropagation(); navigate(`/donations?search=${encodeURIComponent(org.name)}`); }} title="View donations">
                               <Heart className="h-4 w-4" />
                             </Button>
                           </div>

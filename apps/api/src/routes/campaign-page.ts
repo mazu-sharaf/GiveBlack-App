@@ -450,8 +450,8 @@ export const campaignPageRoutes: FastifyPluginAsync = async (app) => {
       const campRes = await db.query(
         `SELECT c.id, c.title, c.description, c.story, c.about, c.main_image_url, c.location,
                 c.organization_id, c.goal, c.status,
-                (coalesce(c.raised, 0) + coalesce(cd.raised, 0)) as raised,
-                (coalesce(c.donor_count, 0) + coalesce(cd.donor_count, 0))::int as donor_count,
+                coalesce(c.raised, 0)::numeric as raised,
+                coalesce(c.donor_count, 0)::int as donor_count,
                 o.name AS org_name, o.image_url AS org_image_url, o.verified AS org_verified,
                 o.description AS org_description, cat.name AS category_name
          FROM campaigns c

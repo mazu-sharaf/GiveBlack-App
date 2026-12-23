@@ -9,8 +9,9 @@ import { broadcastChannel } from "../realtime/hub.js";
 import { env } from "../config/env.js";
 import { getStripe } from "../services/stripe.js";
 import { stripeId } from "../lib/stripe-ids.js";
+import { LEDGER_CTE, PAYMENT_RECORDS_CTE } from "../lib/ledger.js";
 import { stripeCheckoutPaymentFields } from "../lib/stripe-payment-methods.js";
-import { maybeNotifyOrgSubscriptionPlanUpgrade } from "../services/user-push.js";
+import { LIVE_SUBSCRIPTION_STATUSES, SUBSCRIPTION_EXPAND, upsertOrgSubscriptionFromStripe } from "../lib/org-subscription-sync.js";
 import { sendEmail, isEmailConfigured, getEmailConfigError } from "../services/email.js";
 import { optimizeUploadImage } from "../services/image-optimize.js";
 import { scheduleR2Delete, scheduleR2DeleteMany } from "../lib/storage-r2.js";
@@ -53,18 +54,6 @@ const SENSITIVE_COLUMNS = new Set(["password_hash"]);
 const MAX_ADMIN_EMAILS = 5;
 const ADMIN_SUBSCRIPTION_TIERS = new Set(["growth", "institutional"]);
 
-function adminTierFromProductId(productId: string | null | undefined): string {
-  if (!productId) return "free";
-  if (productId === env.STRIPE_PRODUCT_GROWTH) return "growth";
-  if (productId === env.STRIPE_PRODUCT_INSTITUTIONAL) return "institutional";
-  return "free";
-}
-
-function adminTierForStatus(status: string, paidTier: string): string {
-  if (status === "active" || status === "trialing") return paidTier;
-  return "free";
-}
-
 function adminPriceIdForTier(tier: string): string {
   if (tier === "growth") return env.STRIPE_PRICE_GROWTH;
   if (tier === "institutional") return env.STRIPE_PRICE_INSTITUTIONAL;
@@ -81,96 +70,6 @@ function normalizeStripeAdminError(error: unknown, fallback: string): string {
     return "This Stripe subscription is already canceled. Create a new subscription instead.";
   }
   return msg;
-}
-
-async function upsertOrgSubscriptionFromStripe(
-  subscription: Record<string, unknown>,
-  fallbackOrgId?: string
-): Promise<{
-  orgId: string;
-  tier: string;
-  status: string;
-  currentPeriodEnd: string | null;
-  cancelAtPeriodEnd: boolean;
-  subscriptionId: string;
-}> {
-  const metadata = (subscription.metadata || {}) as Record<string, string>;
-  const orgId = metadata.org_id || fallbackOrgId;
-  if (!orgId) throw new Error("Missing organization id for subscription");
-
-  const items = subscription.items as { data?: Array<{ price?: { product?: string } }> } | undefined;
-  const productId = items?.data?.[0]?.price?.product as string | undefined;
-  const resolvedTier = metadata.tier || adminTierFromProductId(productId);
-  const status = String(subscription.status || "incomplete");
-  const effectiveTier = adminTierForStatus(status, resolvedTier);
-  const customerId = String(subscription.customer || "");
-  const subscriptionId = String(subscription.id || "");
-  const periodStart = subscription.current_period_start
-    ? new Date(Number(subscription.current_period_start) * 1000).toISOString()
-    : null;
-  const periodEnd = subscription.current_period_end
-    ? new Date(Number(subscription.current_period_end) * 1000).toISOString()
-    : null;
-  const cancelAtPeriodEnd = Boolean(subscription.cancel_at_period_end);
-  const canceledAt = subscription.canceled_at
-    ? new Date(Number(subscription.canceled_at) * 1000).toISOString()
-    : null;
-
-  let previousTier: string | null | undefined;
-  let previousStatus: string | null | undefined;
-  if (subscriptionId) {
-    const prevRes = await db.query(
-      `select tier, status from org_subscriptions where stripe_subscription_id = $1 limit 1`,
-      [subscriptionId]
-    );
-    const prow = prevRes.rows[0] as { tier?: string; status?: string } | undefined;
-    previousTier = prow?.tier;
-    previousStatus = prow?.status;
-  }
-
-  await db.query(
-    `insert into org_subscriptions (org_id, tier, status, stripe_customer_id, stripe_subscription_id, current_period_start, current_period_end, cancel_at_period_end, canceled_at, updated_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-     on conflict (stripe_subscription_id) do update set
-       tier = excluded.tier,
-       status = excluded.status,
-       stripe_customer_id = excluded.stripe_customer_id,
-       current_period_start = excluded.current_period_start,
-       current_period_end = excluded.current_period_end,
-       cancel_at_period_end = excluded.cancel_at_period_end,
-       canceled_at = excluded.canceled_at,
-       updated_at = now()`,
-    [orgId, effectiveTier, status, customerId || null, subscriptionId, periodStart, periodEnd, cancelAtPeriodEnd, canceledAt]
-  );
-
-  if (subscriptionId) {
-    const afterRes = await db.query(
-      `select tier, status, current_period_end from org_subscriptions where stripe_subscription_id = $1 limit 1`,
-      [subscriptionId]
-    );
-    const after = afterRes.rows[0] as { tier?: string; status?: string; current_period_end?: string | null } | undefined;
-    const periodEndIso = after?.current_period_end != null ? String(after.current_period_end) : null;
-    void maybeNotifyOrgSubscriptionPlanUpgrade({
-      orgId,
-      stripeSubscriptionId: subscriptionId,
-      previousTier,
-      newTier: after?.tier ?? effectiveTier,
-      previousStatus,
-      newStatus: after?.status ?? status,
-      currentPeriodEndIso: periodEndIso,
-    }).catch((err) => {
-      console.warn("[admin-compat] subscription upgrade notify failed", err);
-    });
-  }
-
-  return {
-    orgId,
-    tier: effectiveTier,
-    status,
-    currentPeriodEnd: periodEnd,
-    cancelAtPeriodEnd,
-    subscriptionId
-  };
 }
 
 async function getAdminBccEmails(): Promise<Array<{ email: string }>> {
@@ -735,14 +634,18 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
         where.push(`account_type = $${values.length}`);
       }
       const w = where.length ? `where ${where.join(" and ")}` : "";
-      const countRes = await db.query(`select count(*)::int as c from ledger_entries ${w}`, values);
+      const countRes = await db.query(`with ${LEDGER_CTE} select count(*)::int as c from ledger ${w}`, values);
       const total = Number(countRes.rows[0]?.c ?? 0);
       const result = await db.query(
-        `select * from ledger_entries ${w} order by created_at desc limit $${values.length + 1} offset $${values.length + 2}`,
+        `with ${LEDGER_CTE}
+         select l.donation_id || '-' || l.account_type as id, l.*, o.name as org_name
+         from ledger l left join organizations o on o.id = l.org_id
+         ${w} order by l.created_at desc, l.donation_id, l.account_type
+         limit $${values.length + 1} offset $${values.length + 2}`,
         [...values, limit, offset]
       );
       const sumRes = await db.query(
-        `select account_type, coalesce(sum(amount), 0)::numeric as total from ledger_entries group by account_type`
+        `with ${LEDGER_CTE} select account_type, coalesce(sum(amount), 0)::numeric as total from ledger group by account_type`
       );
       const summary: Record<string, number> = { platform: 0, org: 0, endowment: 0, ecosystem: 0 };
       for (const row of sumRes.rows) {
@@ -750,6 +653,139 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
         if (acct in summary) summary[acct] = Number(row.total || 0);
       }
       return { entries: result.rows, total, page, limit, totalPages: Math.ceil(total / limit), summary };
+    }
+  );
+
+  /** Everything the admin home page shows, in one read. */
+  app.get(
+    "/api/admin/overview",
+    { preHandler: [app.authenticate, app.requireRole("admin", "super_admin", "manager", "staff")] },
+    async () => {
+      const kept = "(d.amount - coalesce(d.refunded_amount, 0))";
+      const orgJoin = `left join campaigns c on c.id = d.campaign_id
+         left join organizations o on o.id = coalesce(d.org_id, c.organization_id)`;
+      const [totals, daily, attention, plans, recent, orgs, donors] = await Promise.all([
+        db.query(
+          `select coalesce(sum(${kept}), 0) as all_time, count(*)::int as all_time_count,
+             coalesce(sum(${kept}) filter (where d.created_at >= now() - interval '30 days'), 0) as last_30,
+             count(*) filter (where d.created_at >= now() - interval '30 days')::int as last_30_count,
+             coalesce(sum(${kept}) filter (where d.created_at >= now() - interval '60 days' and d.created_at < now() - interval '30 days'), 0) as prev_30,
+             count(distinct lower(coalesce(d.donor_email, d.user_email, d.user_id::text)))::int as donors,
+             coalesce(sum(d.platform_fee_amount), 0) as platform_fees
+           from donations d where d.status = 'succeeded'`
+        ),
+        db.query(
+          `select to_char(day, 'YYYY-MM-DD') as date, coalesce(sum(${kept}), 0) as amount, count(d.id)::int as count
+           from generate_series(date_trunc('day', now()) - interval '29 days', date_trunc('day', now()), interval '1 day') day
+           left join donations d on d.status = 'succeeded' and d.created_at >= day and d.created_at < day + interval '1 day'
+           group by day order by day`
+        ),
+        db.query(
+          `select
+             (select count(*) from charity_requests where status = 'pending')::int as charity_requests,
+             (select count(*) from volunteers where status = 'pending')::int as volunteers,
+             (select count(*) from community_campaigns where verification_status = 'pending')::int as community_campaigns,
+             (select count(*) from donations where payout_transfer_status = 'disputed' or fund_slice_transfer_status = 'disputed')::int as disputes,
+             (select count(*) from payout_batches where status = 'pending' and created_at < now() - interval '10 minutes')::int as unconfirmed_payouts,
+             (select count(*) from payout_batches b where b.status = 'failed' and not exists
+               (select 1 from payout_batches n where n.org_id = b.org_id and n.created_at > b.created_at))::int as failed_payouts,
+             (select count(*) from org_subscriptions where status in ('past_due', 'unpaid'))::int as failed_plan_payments,
+             (select count(distinct o.id) from donations d ${orgJoin}
+               where d.status = 'succeeded' and d.payout_transfer_status = 'in_hold' and d.payout_release_at <= now()
+                 and coalesce(o.payouts_enabled, false) = false and o.id is not null)::int as orgs_without_bank`
+        ),
+        db.query(
+          `select tier, count(*)::int as count from org_subscriptions
+           where status = 'active' and stripe_subscription_id is not null and tier <> 'free' group by tier`
+        ),
+        db.query(
+          `select d.id, d.amount, d.refunded_amount, d.status, d.created_at, o.name as org_name,
+             case when d.is_anonymous then 'Anonymous' else coalesce(d.donor_name, u.full_name, 'Unknown') end as donor_name
+           from donations d left join users u on u.id = d.user_id ${orgJoin}
+           where d.status in ('succeeded', 'refunded') order by d.created_at desc limit 6`
+        ),
+        db.query(
+          `select o.id, o.name, sum(${kept}) as amount, count(*)::int as count
+           from donations d ${orgJoin} where d.status = 'succeeded' and o.id is not null
+           group by o.id, o.name order by 3 desc limit 6`
+        ),
+        db.query(
+          `select max(coalesce(d.donor_name, u.full_name, 'Unknown')) as name,
+             lower(coalesce(d.donor_email, d.user_email, u.email)) as email, sum(${kept}) as amount, count(*)::int as count
+           from donations d left join users u on u.id = d.user_id
+           where d.status = 'succeeded' and not d.is_anonymous and coalesce(d.donor_email, d.user_email, u.email) is not null
+           group by 2 order by 3 desc limit 6`
+        ),
+      ]);
+      const t = totals.rows[0];
+      const money = <T extends { amount: unknown }>(rows: T[]) => rows.map((r) => ({ ...r, amount: Number(r.amount) }));
+      return {
+        totals: {
+          all_time: Number(t.all_time),
+          all_time_count: t.all_time_count,
+          last_30: Number(t.last_30),
+          last_30_count: t.last_30_count,
+          prev_30: Number(t.prev_30),
+          donors: t.donors,
+          platform_fees: Number(t.platform_fees),
+        },
+        daily: money(daily.rows),
+        attention: attention.rows[0],
+        plans: plans.rows,
+        recent: money(recent.rows).map((r) => ({ ...r, refunded_amount: Number(r.refunded_amount || 0) })),
+        top_orgs: money(orgs.rows),
+        top_donors: money(donors.rows),
+      };
+    }
+  );
+
+  app.get(
+    "/api/admin/payment-records",
+    { preHandler: [app.authenticate, app.requireRole("admin", "super_admin", "manager")] },
+    async (request) => {
+      const q = request.query as Record<string, string>;
+      const page = Math.max(1, parseInt(q.page || "1", 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(q.limit || "50", 10) || 50));
+      const values: unknown[] = [];
+      const where: string[] = [];
+      if (q.type) {
+        values.push(q.type);
+        where.push(`type = $${values.length}`);
+      }
+      if (q.status) {
+        values.push(q.status);
+        where.push(`status = $${values.length}`);
+      }
+      if (q.search?.trim()) {
+        values.push(`%${q.search.trim()}%`);
+        const n = `$${values.length}`;
+        where.push(`(reference ilike ${n} or org_name ilike ${n} or party ilike ${n} or detail ilike ${n})`);
+      }
+      const w = where.length ? `where ${where.join(" and ")}` : "";
+      const [rows, totals] = await Promise.all([
+        db.query(
+          `with ${PAYMENT_RECORDS_CTE}
+           select * from records ${w} order by created_at desc, id limit ${limit} offset ${(page - 1) * limit}`,
+          values
+        ),
+        db.query(
+          `with ${PAYMENT_RECORDS_CTE}
+           select count(*)::int as c,
+             coalesce(sum(amount - refunded) filter (where status = 'succeeded' and amount > 0), 0)::numeric as money_in,
+             coalesce(-sum(amount) filter (where status = 'succeeded' and type = 'payout'), 0)::numeric as paid_out,
+             coalesce(sum(refunded), 0)::numeric as refunded
+           from records ${w}`,
+          values
+        ),
+      ]);
+      const t = totals.rows[0];
+      return {
+        records: rows.rows.map((r) => ({ ...r, amount: Number(r.amount), refunded: Number(r.refunded) })),
+        total: t.c,
+        page,
+        totalPages: Math.max(1, Math.ceil(t.c / limit)),
+        totals: { money_in: Number(t.money_in), paid_out: Number(t.paid_out), refunded: Number(t.refunded) },
+      };
     }
   );
 
@@ -765,7 +801,8 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
          left join organizations o on o.id = s.org_id
          order by
            s.org_id,
-           case when s.status = 'active' then 0 else 1 end,
+           case when s.status in ('active', 'trialing') and s.tier <> 'free' then 0
+                when s.status in ('past_due', 'unpaid') then 1 else 2 end,
            s.created_at desc`
       );
       const subscriptions = result.rows.map((row: Record<string, unknown>) => ({
@@ -831,8 +868,8 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
               ? `where created_at >= date_trunc('month', now())`
               : "";
       const ledgerRes = await db.query(
-        `select account_type, coalesce(sum(amount), 0)::numeric as total
-         from ledger_entries
+        `with ${LEDGER_CTE} select account_type, coalesce(sum(amount), 0)::numeric as total
+         from ledger
          ${ledgerWhere}
          group by account_type`
       );
@@ -975,8 +1012,8 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       }
 
       const ledgerRes = await db.query(
-        `select account_type, coalesce(sum(amount), 0)::numeric as total
-         from ledger_entries
+        `with ${LEDGER_CTE} select account_type, coalesce(sum(amount), 0)::numeric as total
+         from ledger
          where created_at >= $1::timestamptz and created_at <= $2::timestamptz
          group by account_type`,
         params
@@ -1037,8 +1074,72 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
     }
   );
 
-  // Manual subscription entitlement controls for the admin panel.
-  // Admin decides when subscriptions become active/inactive. Stripe lifecycle events should not auto-expire entitlements.
+  /** The organization's Stripe subscription that can still bill it, if any. */
+  async function liveStripeSubscription(orgId: string): Promise<{ id: string; itemId: string; status: string } | null> {
+    if (!env.STRIPE_SECRET_KEY) return null;
+    const res = await db.query(
+      `select stripe_subscription_id as id from org_subscriptions
+       where org_id = $1 and stripe_subscription_id is not null order by updated_at desc limit 5`,
+      [orgId]
+    );
+    for (const row of res.rows as Array<{ id: string }>) {
+      try {
+        const sub = await getStripe().subscriptions.retrieve(row.id);
+        if (LIVE_SUBSCRIPTION_STATUSES.has(sub.status)) {
+          return { id: sub.id, itemId: sub.items.data[0]?.id ?? "", status: sub.status };
+        }
+      } catch (err) {
+        if ((err as { code?: string }).code !== "resource_missing") throw err;
+      }
+    }
+    return null;
+  }
+
+  /** Gives an organization a plan. A billed subscription is changed in Stripe; otherwise it is complimentary. */
+  async function grantPlan(orgId: string, tier: string): Promise<void> {
+    const live = await liveStripeSubscription(orgId);
+    if (live) {
+      const updated = await getStripe().subscriptions.update(live.id, {
+        items: [{ id: live.itemId, price: adminPriceIdForTier(tier) }],
+        metadata: { tier, org_id: orgId },
+        proration_behavior: "create_prorations",
+        expand: SUBSCRIPTION_EXPAND,
+      });
+      await upsertOrgSubscriptionFromStripe(updated as unknown as Record<string, unknown>, orgId);
+      return;
+    }
+    const upd = await db.query(
+      `update org_subscriptions set tier = $2, status = 'active', cancel_at_period_end = false, canceled_at = null,
+              current_period_start = null, current_period_end = null, updated_at = now()
+       where id = (select id from org_subscriptions where org_id = $1 and stripe_subscription_id is null
+                   order by created_at desc limit 1)`,
+      [orgId, tier]
+    );
+    if (!upd.rowCount) {
+      await db.query(
+        `insert into org_subscriptions (id, org_id, tier, status, created_at, updated_at)
+         values ($1, $2, $3, 'active', now(), now())`,
+        [randomUUID(), orgId, tier]
+      );
+    }
+  }
+
+  /** Ends a plan now. Billing in Stripe stops first, so nobody keeps paying for a removed plan. */
+  async function removePlan(orgId: string): Promise<void> {
+    const live = await liveStripeSubscription(orgId);
+    if (live) {
+      const canceled = await getStripe().subscriptions.cancel(live.id);
+      await upsertOrgSubscriptionFromStripe(canceled as unknown as Record<string, unknown>, orgId);
+    }
+    await db.query(
+      `update org_subscriptions set tier = 'free', status = 'canceled', cancel_at_period_end = false,
+              canceled_at = coalesce(canceled_at, now()), updated_at = now()
+       where org_id = $1 and status <> 'canceled'`,
+      [orgId]
+    );
+  }
+
+  // Manual subscription controls for the admin panel.
   app.post(
     "/api/admin/subscriptions/:id/add",
     { preHandler: [app.authenticate, app.requireAdminPermission("canManagePayments")] },
@@ -1055,17 +1156,11 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       const sub = subRes.rows[0] as Record<string, unknown> | undefined;
       if (!sub) return reply.code(404).send({ error: "Subscription not found" });
 
-      await db.query(
-        `update org_subscriptions
-         set tier = $2,
-             status = 'active',
-             cancel_at_period_end = false,
-             canceled_at = null,
-             current_period_end = null,
-             updated_at = now()
-         where id = $1`,
-        [id, tier]
-      );
+      try {
+        await grantPlan(String(sub.org_id), tier);
+      } catch (error) {
+        return reply.code(400).send({ error: normalizeStripeAdminError(error, "Stripe could not update this plan") });
+      }
 
       return { success: true };
     }
@@ -1080,17 +1175,11 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       const sub = subRes.rows[0] as Record<string, unknown> | undefined;
       if (!sub) return reply.code(404).send({ error: "Subscription not found" });
 
-      await db.query(
-        `update org_subscriptions
-         set tier = 'free',
-             status = 'canceled',
-             cancel_at_period_end = false,
-             canceled_at = now(),
-             current_period_end = null,
-             updated_at = now()
-         where id = $1`,
-        [id]
-      );
+      try {
+        await removePlan(String(sub.org_id));
+      } catch (error) {
+        return reply.code(400).send({ error: normalizeStripeAdminError(error, "Stripe could not update this plan") });
+      }
 
       return { success: true };
     }
@@ -1110,30 +1199,10 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       const orgRes = await db.query(`select id from organizations where id = $1 limit 1`, [orgId]);
       if (!orgRes.rowCount) return reply.code(404).send({ error: "Organization not found" });
 
-      const latestRes = await db.query(
-        `select id from org_subscriptions where org_id = $1 order by created_at desc limit 1`,
-        [orgId]
-      );
-      const latestId = (latestRes.rows[0] as { id: string } | undefined)?.id;
-
-      if (latestId) {
-        await db.query(
-          `update org_subscriptions
-           set tier = $2,
-               status = 'active',
-               cancel_at_period_end = false,
-               canceled_at = null,
-               current_period_end = null,
-               updated_at = now()
-           where id = $1`,
-          [latestId, tier]
-        );
-      } else {
-        await db.query(
-          `insert into org_subscriptions (id, org_id, tier, status, cancel_at_period_end, created_at, updated_at)
-           values ($1, $2, $3, 'active', false, now(), now())`,
-          [randomUUID(), orgId, tier]
-        );
+      try {
+        await grantPlan(orgId, tier);
+      } catch (error) {
+        return reply.code(400).send({ error: normalizeStripeAdminError(error, "Stripe could not update this plan") });
       }
       return { success: true };
     }
@@ -1147,30 +1216,10 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       const orgRes = await db.query(`select id from organizations where id = $1 limit 1`, [orgId]);
       if (!orgRes.rowCount) return reply.code(404).send({ error: "Organization not found" });
 
-      const latestRes = await db.query(
-        `select id from org_subscriptions where org_id = $1 order by created_at desc limit 1`,
-        [orgId]
-      );
-      const latestId = (latestRes.rows[0] as { id: string } | undefined)?.id;
-
-      if (latestId) {
-        await db.query(
-          `update org_subscriptions
-           set tier = 'free',
-               status = 'canceled',
-               cancel_at_period_end = false,
-               canceled_at = now(),
-               current_period_end = null,
-               updated_at = now()
-           where id = $1`,
-          [latestId]
-        );
-      } else {
-        await db.query(
-          `insert into org_subscriptions (id, org_id, tier, status, cancel_at_period_end, canceled_at, created_at, updated_at)
-           values ($1, $2, 'free', 'canceled', false, now(), now(), now())`,
-          [randomUUID(), orgId]
-        );
+      try {
+        await removePlan(orgId);
+      } catch (error) {
+        return reply.code(400).send({ error: normalizeStripeAdminError(error, "Stripe could not update this plan") });
       }
       return { success: true };
     }
@@ -1733,7 +1782,7 @@ export const adminCompatRoutes: FastifyPluginAsync = async (app) => {
       if (q.status) { values.push(q.status); where.push(`d.status = $${values.length}`); }
       if (q.search) {
         values.push(`%${q.search}%`);
-        where.push(`(u.full_name ilike $${values.length} or d.user_email ilike $${values.length} or o.name ilike $${values.length})`);
+        where.push(`(u.full_name ilike $${values.length} or d.user_email ilike $${values.length} or d.donor_email ilike $${values.length} or u.email ilike $${values.length} or o.name ilike $${values.length})`);
       }
       if (q.date_from) { values.push(q.date_from); where.push(`d.created_at >= $${values.length}::timestamptz`); }
       if (q.date_to) { values.push(q.date_to + "T23:59:59Z"); where.push(`d.created_at <= $${values.length}::timestamptz`); }

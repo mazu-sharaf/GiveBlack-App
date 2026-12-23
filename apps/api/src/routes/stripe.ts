@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import type { PoolClient } from "pg";
+import type Stripe from "stripe";
 import { z } from "zod";
 import { db } from "../lib/db.js";
 import { env } from "../config/env.js";
@@ -49,6 +50,18 @@ import {
   finalizeDonationFromCheckoutSession,
 } from "../lib/finalize-checkout-donation.js";
 import { sendGuestDonationReceiptEmail } from "../lib/donation-receipt-email.js";
+import {
+  SUBSCRIPTION_EXPAND,
+  findCustomerSubscriptions,
+  invoiceClientSecret,
+  isPermanentSyncError,
+  orgIdFromInvoice,
+  subscriptionIdFromInvoice,
+  tierFromSubscription,
+  trialAwaitingCard,
+  upsertOrgSubscriptionFromStripe,
+} from "../lib/org-subscription-sync.js";
+import { syncDonationRefundState } from "../lib/donation-refunds.js";
 
 export { TIER_LIMITS };
 
@@ -107,38 +120,6 @@ function applyGuestRateLimit(
   return { allowed: true };
 }
 
-function tierFromProductId(productId: string | null | undefined): string {
-  if (!productId) return "free";
-  if (productId === env.STRIPE_PRODUCT_GROWTH) return "growth";
-  if (productId === env.STRIPE_PRODUCT_INSTITUTIONAL) return "institutional";
-  return "free";
-}
-
-/** Resolve tier from Stripe Price ids (robust when test/live products differ from STRIPE_PRODUCT_* env). */
-function tierFromPriceId(priceId: string | null | undefined): string {
-  if (!priceId) return "free";
-  if (priceId === env.STRIPE_PRICE_GROWTH) return "growth";
-  if (priceId === env.STRIPE_PRICE_INSTITUTIONAL) return "institutional";
-  return "free";
-}
-
-function productIdFromSubscriptionItems(items: { data?: Array<{ price?: unknown }> } | undefined): string | undefined {
-  const raw = items?.data?.[0]?.price;
-  if (!raw || typeof raw !== "object") return undefined;
-  const p = raw as { product?: unknown };
-  const prod = p.product;
-  if (typeof prod === "string") return prod;
-  if (prod && typeof prod === "object" && "id" in prod) return String((prod as { id: string }).id);
-  return undefined;
-}
-
-function priceIdFromSubscriptionItems(items: { data?: Array<{ price?: unknown }> } | undefined): string | undefined {
-  const raw = items?.data?.[0]?.price;
-  if (typeof raw === "string") return raw;
-  if (raw && typeof raw === "object" && "id" in raw) return String((raw as { id: string }).id);
-  return undefined;
-}
-
 function priceIdForTier(tier: string): string {
   if (tier === "growth") return env.STRIPE_PRICE_GROWTH;
   if (tier === "institutional") return env.STRIPE_PRICE_INSTITUTIONAL;
@@ -153,147 +134,6 @@ function normalizeKey(value: string | null | undefined): string {
   return (value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-
-function tierForSubscriptionStatus(status: string, paidTier: string): string {
-  // Only grant paid features once Stripe confirms the subscription is active/trialing.
-  // For lifecycle states like "incomplete" (payment method not confirmed yet), keep the tier as free.
-  if (status === "active" || status === "trialing") return paidTier;
-  return "free";
-}
-
-/**
- * If Stripe still reports incomplete but the invoice is paid or the payment_intent succeeded,
- * treat as active for tier resolution (matches native sync-native behavior).
- */
-function applySubscriptionPaidHeuristic(subAsRecord: Record<string, unknown>): void {
-  const st = String(subAsRecord.status || "");
-  if (st !== "incomplete") return;
-
-  const latestInvoice = subAsRecord.latest_invoice as Record<string, unknown> | string | undefined;
-  const inv =
-    latestInvoice && typeof latestInvoice === "object" ? (latestInvoice as Record<string, unknown>) : undefined;
-  const paymentIntentRaw = inv?.payment_intent;
-  const paymentIntent =
-    paymentIntentRaw && typeof paymentIntentRaw === "object"
-      ? (paymentIntentRaw as Record<string, unknown>)
-      : undefined;
-  const paymentIntentStatus = paymentIntent?.status as string | undefined;
-  const isPaymentConfirmed = paymentIntentStatus === "succeeded" || paymentIntentStatus === "processing";
-  const invoiceStatus = inv?.status as string | undefined;
-  const invoicePaid = invoiceStatus === "paid";
-  // Paid invoice but PI not expanded in payload (webhook): still counts as activated for our tier logic.
-  if (isPaymentConfirmed || invoicePaid) {
-    subAsRecord.status = "active";
-  }
-}
-
-async function upsertOrgSubscriptionFromStripe(
-  subscription: Record<string, unknown>,
-  fallbackOrgId?: string
-): Promise<{
-  orgId: string;
-  tier: string;
-  status: string;
-  currentPeriodEnd: string | null;
-  cancelAtPeriodEnd: boolean;
-  subscriptionId: string;
-}> {
-  applySubscriptionPaidHeuristic(subscription);
-
-  const metadata = (subscription.metadata || {}) as Record<string, string>;
-  const orgId = metadata.org_id || fallbackOrgId;
-  if (!orgId) throw new Error("Missing organization id for subscription");
-
-  const items = subscription.items as { data?: Array<{ price?: { product?: string } }> } | undefined;
-  const productId = productIdFromSubscriptionItems(items);
-  const priceId = priceIdFromSubscriptionItems(items);
-  const resolvedTier =
-    (metadata.tier ? String(metadata.tier) : "") || tierFromProductId(productId) || tierFromPriceId(priceId);
-  const status = String(subscription.status || "incomplete");
-  if ((status === "active" || status === "trialing") && resolvedTier === "free" && !metadata.tier) {
-    console.warn("[stripe] Subscription active/trialing but tier resolved to free (check STRIPE_PRODUCT_*, STRIPE_PRICE_* env vs Stripe)", {
-      orgId,
-      productId,
-      priceId,
-    });
-  }
-  const effectiveTier = tierForSubscriptionStatus(status, resolvedTier);
-  const customerId = String(subscription.customer || "");
-  const subscriptionId = String(subscription.id || "");
-  const periodStart = subscription.current_period_start
-    ? new Date(Number(subscription.current_period_start) * 1000).toISOString()
-    : null;
-  const periodEnd = subscription.current_period_end
-    ? new Date(Number(subscription.current_period_end) * 1000).toISOString()
-    : null;
-  const cancelAtPeriodEnd = Boolean(subscription.cancel_at_period_end);
-  const canceledAt = subscription.canceled_at
-    ? new Date(Number(subscription.canceled_at) * 1000).toISOString()
-    : null;
-
-  let previousTier: string | null | undefined;
-  let previousStatus: string | null | undefined;
-  if (subscriptionId) {
-    const prevRes = await db.query(
-      `select tier, status from org_subscriptions where stripe_subscription_id = $1 limit 1`,
-      [subscriptionId]
-    );
-    const prow = prevRes.rows[0] as { tier?: string; status?: string } | undefined;
-    previousTier = prow?.tier;
-    previousStatus = prow?.status;
-  }
-
-  await db.query(
-    `insert into org_subscriptions (org_id, tier, status, stripe_customer_id, stripe_subscription_id, current_period_start, current_period_end, cancel_at_period_end, canceled_at, updated_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-     on conflict (stripe_subscription_id) do update set
-        -- Manual admin removal sets canceled_at. If the row is manually canceled,
-        -- do not let Stripe "active" updates re-enable the entitlement.
-        tier = case
-          when org_subscriptions.canceled_at is not null and excluded.status in ('active', 'trialing') then org_subscriptions.tier
-          else excluded.tier
-        end,
-        -- Always reflect Stripe status so charity + admin UIs stay in sync.
-        -- Entitlement gating (if any) should be handled at the feature-check layer.
-        status = excluded.status,
-        stripe_customer_id = excluded.stripe_customer_id,
-        current_period_start = excluded.current_period_start,
-        current_period_end = excluded.current_period_end,
-        cancel_at_period_end = excluded.cancel_at_period_end,
-        canceled_at = excluded.canceled_at,
-        updated_at = now()`,
-    [orgId, effectiveTier, status, customerId || null, subscriptionId, periodStart, periodEnd, cancelAtPeriodEnd, canceledAt]
-  );
-
-  if (subscriptionId) {
-    const afterRes = await db.query(
-      `select tier, status, current_period_end from org_subscriptions where stripe_subscription_id = $1 limit 1`,
-      [subscriptionId]
-    );
-    const after = afterRes.rows[0] as { tier?: string; status?: string; current_period_end?: string | null } | undefined;
-    const periodEndIso = after?.current_period_end != null ? String(after.current_period_end) : null;
-    void maybeNotifyOrgSubscriptionPlanUpgrade({
-      orgId,
-      stripeSubscriptionId: subscriptionId,
-      previousTier,
-      newTier: after?.tier ?? effectiveTier,
-      previousStatus,
-      newStatus: after?.status ?? status,
-      currentPeriodEndIso: periodEndIso,
-    }).catch((err) => {
-      console.warn("[stripe] subscription upgrade notify failed", err);
-    });
-  }
-
-  return {
-    orgId,
-    tier: effectiveTier,
-    status,
-    currentPeriodEnd: periodEnd,
-    cancelAtPeriodEnd,
-    subscriptionId,
-  };
-}
 
 const fundCodeFields = {
   organizationalCode: z.string().optional(),
@@ -554,9 +394,9 @@ export const stripeRoutes: FastifyPluginAsync = async (app) => {
         if (!("deleted" in existingCustomer) || !existingCustomer.deleted) {
           return existing;
         }
-      } catch {
-        // Customer can belong to a different Stripe mode/account (test vs live).
-        // Fall through and recreate a valid customer for the active key.
+      } catch (err) {
+        // Recreate only when Stripe says the customer does not exist for this key.
+        if ((err as { code?: string }).code !== "resource_missing") throw err;
       }
     }
 
@@ -614,9 +454,10 @@ export const stripeRoutes: FastifyPluginAsync = async (app) => {
         if (!("deleted" in existingCustomer) || !existingCustomer.deleted) {
           return existing;
         }
-      } catch {
-        // Stored customer can belong to a different Stripe account/mode.
-        // Recreate under the active API key.
+      } catch (err) {
+        // Recreate only when Stripe says it does not exist. On a network error a new customer
+        // would hide the existing subscription and allow a second one.
+        if ((err as { code?: string }).code !== "resource_missing") throw err;
       }
     }
 
@@ -1626,9 +1467,12 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
          coalesce(nullif(o.name, ''), nullif(d.message, ''), 'Donation')::text as title,
          d.status::text as status,
          d.created_at as date,
-         o.name::text as org_name
+         o.name::text as org_name,
+         c.title::text as campaign_title,
+         coalesce(d.refunded_amount, 0)::numeric as refunded_amount
        from donations d
-       left join organizations o on o.id = d.org_id
+       left join campaigns c on c.id = d.campaign_id
+       left join organizations o on o.id = coalesce(d.org_id, c.organization_id)
        where (
          d.user_id = $1::uuid
          or (
@@ -1647,7 +1491,9 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
          coalesce(nullif(t.description, ''), 'Wallet top-up')::text as title,
          'succeeded'::text as status,
          t.created_at as date,
-         null::text as org_name
+         null::text as org_name,
+         null::text as campaign_title,
+         0::numeric as refunded_amount
        from transactions t
        where t.user_id = $1::uuid
 
@@ -1665,10 +1511,176 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
         status: String(r.status ?? "pending"),
         date: String(r.date ?? ""),
         org_name: r.org_name ? String(r.org_name) : undefined,
+        campaign_title: r.campaign_title ? String(r.campaign_title) : undefined,
+        refunded_amount: Number(r.refunded_amount ?? 0),
       };
     });
 
     return { transactions };
+  });
+
+  function subscriptionBelongsToOrg(subscription: unknown, orgId: string): boolean {
+    const owner = (subscription as Stripe.Subscription | null)?.metadata?.org_id;
+    return !owner || owner === orgId;
+  }
+
+  function sendCardError(reply: FastifyReply, err: unknown) {
+    const e = err as { type?: string; code?: string; message?: string };
+    if (e.type === "StripeCardError" || e.code === "subscription_payment_intent_requires_action") {
+      return reply.code(402).send({
+        error: `Your card was not charged and your plan has not changed. ${
+          e.type === "StripeCardError" && e.message ? e.message : "Your bank needs you to confirm this payment."
+        } Update your card in Manage billing, then try again.`,
+        code: "CARD_DECLINED",
+      });
+    }
+    throw err;
+  }
+
+  /** Moves the existing subscription to another plan. If the card fails, Stripe leaves the plan as it was. */
+  async function changeSubscriptionPlan(
+    stripe: Stripe,
+    current: Stripe.Subscription,
+    orgId: string,
+    tier: string,
+    prorationDate?: number
+  ): Promise<Stripe.Subscription> {
+    const priceId = priceIdForTier(tier);
+    const item = current.items.data[0];
+    if (!item) throw new Error("Subscription has no plan item");
+    if (item.price.id === priceId) {
+      return stripe.subscriptions.retrieve(current.id, { expand: SUBSCRIPTION_EXPAND });
+    }
+    return stripe.subscriptions.update(current.id, {
+      items: [{ id: item.id, price: priceId }],
+      proration_behavior: "always_invoice",
+      payment_behavior: "error_if_incomplete",
+      ...(prorationDate && current.status !== "trialing" ? { proration_date: prorationDate } : {}),
+      metadata: { org_id: orgId, tier },
+      expand: SUBSCRIPTION_EXPAND,
+    });
+  }
+
+  /** Loads the organization when the caller may manage its billing, otherwise replies with the error. */
+  async function authorizeOrgBilling(reply: FastifyReply, userId: string, orgId: string) {
+    const orgRes = await db.query("select id, name, contact_email from organizations where id = $1", [orgId]);
+    const org = orgRes.rows[0] as Record<string, unknown> | undefined;
+    if (!org) {
+      reply.code(404).send({ error: "Organization not found" });
+      return null;
+    }
+    const userRes = await db.query("select email, role from users where id = $1", [userId]);
+    const caller = userRes.rows[0] as { email: string; role: string } | undefined;
+    if (!caller) {
+      reply.code(401).send({ error: "User not found" });
+      return null;
+    }
+    if (caller.role !== "admin" && !(await userOwnsOrganization(userId, caller.email, org))) {
+      reply.code(403).send({ error: "You are not authorized to manage billing for this organization" });
+      return null;
+    }
+    const custRes = await db.query(
+      `select stripe_customer_id from org_subscriptions
+       where org_id = $1 and stripe_customer_id is not null order by created_at desc limit 1`,
+      [orgId]
+    );
+    const customerId = (custRes.rows[0] as { stripe_customer_id: string } | undefined)?.stripe_customer_id ?? null;
+    return { org, customerId };
+  }
+
+  /** Step 1 (confirm: false) returns today's exact charge. Step 2 (confirm: true) makes the change. */
+  app.post("/api/subscriptions/change-plan", { preHandler: [app.authenticate] }, async (request, reply) => {
+    const body = z
+      .object({
+        org_id: z.string().min(1),
+        tier: z.enum(["growth", "institutional"]),
+        confirm: z.boolean().default(false),
+        proration_date: z.number().int().positive().optional(),
+      })
+      .parse(request.body);
+    const user = request.user as { sub: string };
+    const stripe = requireStripe(reply);
+    if (!stripe) return;
+    const billing = await authorizeOrgBilling(reply, user.sub, body.org_id);
+    if (!billing) return reply;
+    const live = billing.customerId
+      ? (await findCustomerSubscriptions(stripe, billing.customerId, body.org_id)).live
+      : null;
+    if (!live || trialAwaitingCard(live as unknown as Record<string, unknown>)) {
+      return reply.code(400).send({ error: "No paid plan to change. Choose a plan to start one." });
+    }
+    if (live.status === "past_due" || live.status === "unpaid") {
+      return reply.code(409).send({
+        error: "Your last payment did not go through. Update your card in Manage billing first.",
+        code: "PAYMENT_REQUIRED",
+      });
+    }
+    if (tierFromSubscription(live as unknown as Record<string, unknown>) === body.tier) {
+      return reply.code(409).send({ error: "Your organization is already on this plan.", code: "SUBSCRIPTION_EXISTS" });
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    if (!body.confirm) {
+      const preview = await stripe.invoices.createPreview({
+        customer: billing.customerId as string,
+        subscription: live.id,
+        subscription_details: {
+          items: [{ id: live.items.data[0].id, price: priceIdForTier(body.tier) }],
+          proration_behavior: "always_invoice",
+          ...(live.status === "trialing" ? {} : { proration_date: now }),
+        },
+      });
+      const trialing = live.status === "trialing";
+      return {
+        tier: body.tier,
+        trialing,
+        due_today_cents: trialing ? 0 : Math.max(0, preview.amount_due),
+        credit_cents: trialing ? 0 : Math.max(0, -preview.total),
+        proration_date: now,
+      };
+    }
+
+    const quoted = body.proration_date;
+    const prorationDate = quoted && quoted <= now && now - quoted < 3600 ? quoted : now;
+    let updated: Stripe.Subscription;
+    try {
+      updated = await changeSubscriptionPlan(stripe, live, body.org_id, body.tier, prorationDate);
+    } catch (err) {
+      return sendCardError(reply, err);
+    }
+    const saved = await upsertOrgSubscriptionFromStripe(updated as unknown as Record<string, unknown>, body.org_id);
+    return { success: true, subscription: { tier: saved.tier, status: saved.status, current_period_end: saved.currentPeriodEnd } };
+  });
+
+  /** Billing history and the card on file, straight from Stripe. */
+  app.get("/api/subscriptions/billing-history", { preHandler: [app.authenticate] }, async (request, reply) => {
+    const { org_id } = z.object({ org_id: z.string().min(1) }).parse(request.query);
+    const user = request.user as { sub: string };
+    const stripe = requireStripe(reply);
+    if (!stripe) return;
+    const billing = await authorizeOrgBilling(reply, user.sub, org_id);
+    if (!billing) return reply;
+    if (!billing.customerId) return { invoices: [], card: null };
+    const [invoices, methods] = await Promise.all([
+      stripe.invoices.list({ customer: billing.customerId, limit: 24 }),
+      stripe.paymentMethods.list({ customer: billing.customerId, type: "card", limit: 1 }),
+    ]);
+    const card = methods.data[0]?.card;
+    return {
+      invoices: invoices.data
+        .filter((inv) => inv.status !== "draft" && inv.status !== "void")
+        .map((inv) => ({
+          id: inv.id,
+          number: inv.number,
+          date: new Date(inv.created * 1000).toISOString(),
+          description: inv.lines?.data?.[0]?.description || "GiveBlack plan",
+          amount_cents: inv.status === "paid" ? inv.amount_paid : inv.amount_due,
+          status: inv.status,
+          url: inv.hosted_invoice_url ?? null,
+          pdf: inv.invoice_pdf ?? null,
+        })),
+      card: card ? { brand: card.brand, last4: card.last4, exp_month: card.exp_month, exp_year: card.exp_year } : null,
+    };
   });
 
   app.post("/api/subscriptions/create-checkout", { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -1701,6 +1713,27 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       (org.contact_email as string) || null
     );
     await ensureOrgStripeCustomerStored(body.org_id, customerId);
+
+    const existingSubs = await findCustomerSubscriptions(stripe, customerId, body.org_id);
+    if (existingSubs.live) {
+      const saved = await upsertOrgSubscriptionFromStripe(existingSubs.live as unknown as Record<string, unknown>, body.org_id);
+      const needsCard = saved.status === "past_due" || saved.status === "unpaid";
+      if (!trialAwaitingCard(existingSubs.live as unknown as Record<string, unknown>)) {
+        return reply.code(409).send({
+          error: needsCard
+            ? "Your last payment did not go through. Update your card in Manage billing to restore your plan."
+            : saved.tier === body.tier
+              ? "Your organization is already on this plan."
+              : "Your organization already has a paid plan. Use Change plan so you are not billed twice.",
+          code: needsCard ? "PAYMENT_REQUIRED" : "SUBSCRIPTION_EXISTS",
+        });
+      }
+      // A trial that never got a card: close it so this checkout becomes the only subscription.
+      await stripe.subscriptions.cancel(existingSubs.live.id);
+    }
+    for (const stale of existingSubs.incomplete) {
+      await stripe.subscriptions.cancel(stale.id);
+    }
 
     const priceId = priceIdForTier(body.tier);
     const trialPeriodDays = await resolveGrowthTrialPeriodDays(body.org_id, body.tier);
@@ -1748,12 +1781,6 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       return reply.code(403).send({ error: "You are not authorized to manage billing for this organization" });
     }
 
-    const subRes = await db.query(
-      "select stripe_subscription_id from org_subscriptions where org_id = $1 order by created_at desc limit 1",
-      [body.org_id]
-    );
-    let existingSubscriptionId =
-      (subRes.rows[0] as Record<string, unknown> | undefined)?.stripe_subscription_id as string | null;
     const customerId = await getOrCreateOrgStripeCustomer(
       stripe,
       body.org_id,
@@ -1763,98 +1790,62 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     await ensureOrgStripeCustomerStored(body.org_id, customerId);
 
     const priceId = priceIdForTier(body.tier);
-    const trialPeriodDays = await resolveGrowthTrialPeriodDays(body.org_id, body.tier);
-    let stripeSubscription: any = null;
+    const found = await findCustomerSubscriptions(stripe, customerId, body.org_id);
+    let trialPeriodDays: number | undefined;
+    let stripeSubscription: Stripe.Subscription;
 
-    if (existingSubscriptionId) {
+    if (found.live && !trialAwaitingCard(found.live as unknown as Record<string, unknown>)) {
+      if (found.live.status === "past_due" || found.live.status === "unpaid") {
+        return reply.code(409).send({
+          error: "Your last payment did not go through. Update your card in Manage Billing to restore your plan.",
+          code: "PAYMENT_REQUIRED",
+        });
+      }
+      // Paying customer changing plan: charge the saved card for the difference, or change nothing.
       try {
-        const existing = await stripe.subscriptions.retrieve(existingSubscriptionId);
-        const existingStatus = String(existing.status || "");
-        if (existingStatus === "canceled" || existingStatus === "incomplete_expired") {
-          existingSubscriptionId = null;
-        } else {
-          const existingItemId = existing.items?.data?.[0]?.id as string | undefined;
-          if (existingItemId) {
-            stripeSubscription = await stripe.subscriptions.update(existingSubscriptionId, {
-              items: [{ id: existingItemId, price: priceId }],
-              payment_behavior: "default_incomplete",
-              proration_behavior: "always_invoice",
-              metadata: { org_id: body.org_id, tier: body.tier },
-              ...stripeSubscriptionPaymentSettings(),
-              expand: ["latest_invoice.payment_intent"],
-            });
-          }
-        }
-      } catch {
-        stripeSubscription = null;
-        existingSubscriptionId = null;
+        stripeSubscription = await changeSubscriptionPlan(stripe, found.live, body.org_id, body.tier);
+      } catch (err) {
+        return sendCardError(reply, err);
+      }
+    } else {
+      // First payment. Reuse an unfinished attempt for the same plan, replace any other.
+      const unfinished = [...(found.live ? [found.live] : []), ...found.incomplete];
+      const reusable = unfinished.find((s) => s.items.data[0]?.price?.id === priceId);
+      for (const old of unfinished) {
+        if (old.id !== reusable?.id) await stripe.subscriptions.cancel(old.id);
+      }
+      if (reusable) {
+        stripeSubscription = await stripe.subscriptions.retrieve(reusable.id, { expand: SUBSCRIPTION_EXPAND });
+        if (stripeSubscription.status === "trialing") trialPeriodDays = subscriptionTrialDaysConfigured() || undefined;
+      } else {
+        trialPeriodDays = await resolveGrowthTrialPeriodDays(body.org_id, body.tier);
+        stripeSubscription = await stripe.subscriptions.create({
+          customer: customerId,
+          items: [{ price: priceId }],
+          payment_behavior: "default_incomplete",
+          ...(trialPeriodDays
+            ? {
+                trial_period_days: trialPeriodDays,
+                trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
+              }
+            : {}),
+          ...stripeSubscriptionPaymentSettings(),
+          metadata: { org_id: body.org_id, tier: body.tier },
+          expand: SUBSCRIPTION_EXPAND,
+        });
       }
     }
 
-    if (!stripeSubscription) {
-      stripeSubscription = await stripe.subscriptions.create({
-        customer: customerId,
-        items: [{ price: priceId }],
-        ...(trialPeriodDays
-          ? {
-              trial_period_days: trialPeriodDays,
-              trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
-            }
-          : { payment_behavior: "default_incomplete" }),
-        ...stripeSubscriptionPaymentSettings(),
-        metadata: { org_id: body.org_id, tier: body.tier },
-        expand: ["latest_invoice.payment_intent"],
-      });
-    }
+    await upsertOrgSubscriptionFromStripe(stripeSubscription as unknown as Record<string, unknown>, body.org_id);
 
-    await upsertOrgSubscriptionFromStripe(stripeSubscription as Record<string, unknown>, body.org_id);
-
-    // Stripe may return a latest invoice without a PaymentIntent when the invoice isn't finalized yet
-    // (observed with payment_behavior=default_incomplete). Finalize to ensure a PaymentIntent exists.
-    let invoice = stripeSubscription.latest_invoice as unknown;
-    let clientSecret: string | null = null;
-    try {
-      const invId =
-        typeof invoice === "string"
-          ? invoice
-          : invoice && typeof invoice === "object" && invoice !== null && "id" in invoice
-            ? String((invoice as { id?: string }).id || "")
-            : "";
-
-      const paymentIntentFromInvoice = (inv: any): any => inv?.payment_intent ?? null;
-
-      if (invId) {
-        const invObj = await stripe.invoices.retrieve(invId, { expand: ["payment_intent"] });
-        const pi = paymentIntentFromInvoice(invObj);
-        clientSecret = (pi?.client_secret as string | undefined) || null;
-
-        if (!clientSecret && invObj?.status === "open" && invObj?.collection_method === "charge_automatically") {
-          const finalized = await stripe.invoices.finalizeInvoice(invId, { expand: ["payment_intent"] });
-          const fpi = paymentIntentFromInvoice(finalized);
-          clientSecret = (fpi?.client_secret as string | undefined) || null;
-        }
-      }
-    } catch {
-      // Ignore finalization errors; fall back to SetupIntent if needed.
-    }
-
-    let setupIntentClientSecret: string | null = null;
-
-    // If Stripe does not require immediate payment (e.g., invoice auto-paid/proration = 0),
-    // still collect/update payment method through SetupIntent so native checkout is shown.
-    if (!clientSecret) {
-      const setupIntent = await stripe.setupIntents.create({
-        customer: customerId,
-        usage: "off_session",
-        ...stripeSubscriptionPaymentIntentFields(),
-        metadata: {
-          org_id: body.org_id,
-          tier: body.tier,
-          type: "org_subscription_setup",
-        },
-      });
-      setupIntentClientSecret = setupIntent.client_secret ?? null;
-    }
+    // Pay now when an invoice is open, otherwise save the card for the end of the trial.
+    const clientSecret =
+      stripeSubscription.status === "incomplete" ? invoiceClientSecret(stripeSubscription.latest_invoice) : null;
+    const pendingSetup = stripeSubscription.pending_setup_intent;
+    const setupIntentClientSecret =
+      !clientSecret && pendingSetup && typeof pendingSetup === "object" && pendingSetup.status !== "succeeded"
+        ? pendingSetup.client_secret
+        : null;
 
     const ephemeralKey = await stripe.ephemeralKeys.create(
       { customer: customerId },
@@ -1866,7 +1857,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       ephemeralKey: ephemeralKey.secret,
       clientSecret,
       setupIntentClientSecret,
-      subscriptionId: stripeSubscription.id as string,
+      subscriptionId: stripeSubscription.id,
       requiresPayment: Boolean(clientSecret || setupIntentClientSecret),
       status: stripeSubscription.status as string,
       tier: body.tier,
@@ -1899,7 +1890,9 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     let subscriptionId = body.subscription_id || "";
     if (!subscriptionId) {
       const subRes = await db.query(
-        "select stripe_subscription_id from org_subscriptions where org_id = $1 and stripe_subscription_id is not null order by created_at desc limit 1",
+        `select stripe_subscription_id from org_subscriptions
+         where org_id = $1 and stripe_subscription_id is not null
+         order by (status in ('active', 'trialing', 'past_due', 'unpaid', 'incomplete')) desc, created_at desc limit 1`,
         [body.org_id]
       );
       subscriptionId = String((subRes.rows[0] as Record<string, unknown> | undefined)?.stripe_subscription_id || "");
@@ -1915,7 +1908,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     let stripeSub: unknown;
     try {
       stripeSub = await stripe.subscriptions.retrieve(subscriptionId, {
-        expand: ["latest_invoice.payment_intent"],
+        expand: SUBSCRIPTION_EXPAND,
       });
     } catch (err) {
       request.log.error(
@@ -1925,48 +1918,11 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       return reply.code(502).send({ error: "Unable to sync subscription from Stripe. Please try again." });
     }
 
-    // If the subscription is still incomplete after a SetupIntent-only PaymentSheet flow,
-    // attempt to pay the open invoice using the customer's most recent saved payment method.
-    // This makes "test card paid" upgrades reflect immediately without relying on webhooks.
-    try {
-      const s: any = stripeSub as any;
-      const latestInvoice = s?.latest_invoice;
-      const invId =
-        typeof latestInvoice === "string"
-          ? latestInvoice
-          : latestInvoice && typeof latestInvoice === "object" && latestInvoice !== null && "id" in latestInvoice
-            ? String((latestInvoice as { id?: string }).id || "")
-            : "";
-      const invStatus =
-        latestInvoice && typeof latestInvoice === "object" && latestInvoice !== null
-          ? String((latestInvoice as any).status || "")
-          : "";
-      const amountDue =
-        latestInvoice && typeof latestInvoice === "object" && latestInvoice !== null
-          ? Number((latestInvoice as any).amount_due ?? 0)
-          : 0;
-
-      const customerId = String(s?.customer || "");
-      const shouldAttemptPay =
-        String(s?.status || "") === "incomplete" && invId && invStatus === "open" && amountDue > 0 && customerId;
-
-      if (shouldAttemptPay) {
-        const pms = await stripe.paymentMethods.list({ customer: customerId, type: "card", limit: 1 });
-        const pm = pms?.data?.[0];
-        if (pm?.id) {
-          await stripe.customers.update(customerId, { invoice_settings: { default_payment_method: pm.id } });
-          await stripe.invoices.pay(invId);
-          stripeSub = await stripe.subscriptions.retrieve(subscriptionId, {
-            expand: ["latest_invoice.payment_intent"],
-          });
-        }
-      }
-    } catch {
-      // best-effort
+    if (!subscriptionBelongsToOrg(stripeSub, body.org_id)) {
+      return reply.code(403).send({ error: "This subscription belongs to another organization" });
     }
 
     const subAsRecord = stripeSub as unknown as Record<string, unknown>;
-    applySubscriptionPaidHeuristic(subAsRecord);
 
     let saved: Awaited<ReturnType<typeof upsertOrgSubscriptionFromStripe>>;
     try {
@@ -1999,7 +1955,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     let session: Record<string, unknown>;
     try {
       session = (await stripe.checkout.sessions.retrieve(body.session_id, {
-        expand: ["subscription.latest_invoice.payment_intent"],
+        expand: ["subscription.latest_invoice"],
       })) as unknown as Record<string, unknown>;
     } catch {
       return reply.code(404).send({ error: "Checkout session not found" });
@@ -2044,9 +2000,8 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
       rawSub && typeof rawSub === "object" && rawSub !== null && "status" in rawSub
         ? (rawSub as Record<string, unknown>)
         : ((await stripe.subscriptions.retrieve(subscriptionId, {
-            expand: ["latest_invoice.payment_intent"],
+            expand: SUBSCRIPTION_EXPAND,
           })) as unknown as Record<string, unknown>);
-    applySubscriptionPaidHeuristic(subAsRecord);
     const saved = await upsertOrgSubscriptionFromStripe(subAsRecord, orgId);
 
     return {
@@ -2106,13 +2061,18 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     let subscriptionId = body.subscription_id || "";
     if (!subscriptionId) {
       const subRes = await db.query(
-        "select stripe_subscription_id from org_subscriptions where org_id = $1 and stripe_subscription_id is not null order by created_at desc limit 1",
+        `select stripe_subscription_id from org_subscriptions
+         where org_id = $1 and stripe_subscription_id is not null
+         order by (status in ('active', 'trialing', 'past_due', 'unpaid', 'incomplete')) desc, created_at desc limit 1`,
         [body.org_id]
       );
       subscriptionId = String((subRes.rows[0] as Record<string, unknown> | undefined)?.stripe_subscription_id || "");
     }
     if (!subscriptionId) return reply.code(400).send({ error: "No subscription found for this organization" });
 
+    if (!subscriptionBelongsToOrg(await stripe.subscriptions.retrieve(subscriptionId), body.org_id)) {
+      return reply.code(403).send({ error: "This subscription belongs to another organization" });
+    }
     const { saved, canceledImmediately } = await cancelOrgStripeSubscription(stripe, subscriptionId, body.org_id);
     return {
       success: true,
@@ -2154,13 +2114,18 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     let subscriptionId = body.subscription_id || "";
     if (!subscriptionId) {
       const subRes = await db.query(
-        "select stripe_subscription_id from org_subscriptions where org_id = $1 and stripe_subscription_id is not null order by created_at desc limit 1",
+        `select stripe_subscription_id from org_subscriptions
+         where org_id = $1 and stripe_subscription_id is not null
+         order by (status in ('active', 'trialing', 'past_due', 'unpaid', 'incomplete')) desc, created_at desc limit 1`,
         [body.org_id]
       );
       subscriptionId = String((subRes.rows[0] as Record<string, unknown> | undefined)?.stripe_subscription_id || "");
     }
     if (!subscriptionId) return reply.code(400).send({ error: "No subscription found for this organization" });
 
+    if (!subscriptionBelongsToOrg(await stripe.subscriptions.retrieve(subscriptionId), body.org_id)) {
+      return reply.code(403).send({ error: "This subscription belongs to another organization" });
+    }
     const updated = await stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: false });
     const saved = await upsertOrgSubscriptionFromStripe(updated as unknown as Record<string, unknown>, body.org_id);
     return {
@@ -2236,8 +2201,9 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     const subRes = await db.query(
       `select * from org_subscriptions where org_id = $1
        order by
-         (stripe_subscription_id is not null) desc,
-         case when status in ('active', 'trialing') then 1 else 0 end desc,
+         case when status in ('active', 'trialing') and tier <> 'free' then 0
+              when status in ('past_due', 'unpaid') then 1
+              when status in ('active', 'trialing') then 2 else 3 end,
          updated_at desc nulls last,
          created_at desc
        limit 1`,
@@ -2291,9 +2257,8 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     const subRes = await db.query(
       `select tier, status from org_subscriptions where org_id = $1 and status in ('active', 'trialing')
        order by
-         (stripe_subscription_id is not null) desc,
-         updated_at desc nulls last,
-         created_at desc
+         case tier when 'institutional' then 0 when 'growth' then 1 else 2 end,
+         updated_at desc nulls last
        limit 1`,
       [orgId]
     );
@@ -3032,6 +2997,16 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     return { ok: true };
   });
 
+  async function syncSubscriptionById(subscriptionId: string, orgId: string | null): Promise<void> {
+    try {
+      const sub = await getStripe().subscriptions.retrieve(subscriptionId, { expand: SUBSCRIPTION_EXPAND });
+      await upsertOrgSubscriptionFromStripe(sub as unknown as Record<string, unknown>, orgId ?? undefined);
+    } catch (err) {
+      app.log.error({ err, subscriptionId }, "subscription sync failed");
+      if (!isPermanentSyncError(err)) throw err;
+    }
+  }
+
   const stripeWebhookHandler = async (request: any, reply: any) => {
     const rawBody = request.rawBody as string | undefined;
     if (!rawBody) {
@@ -3039,19 +3014,31 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
     }
 
     const signature = request.headers["stripe-signature"] as string | undefined;
-    const event = verifyStripeWebhook(rawBody, signature);
-
-    const checkResult = await db.query(
-      `select 1 from webhook_events where provider = 'stripe' and event_id = $1`,
-      [event.id]
-    );
-    if (checkResult.rowCount && checkResult.rowCount > 0) {
-      return { received: true };
+    if (!signature) return reply.code(400).send({ error: "Missing signature" });
+    let event: Stripe.Event;
+    try {
+      event = verifyStripeWebhook(rawBody, signature);
+    } catch (err) {
+      if ((err as { type?: string }).type !== "StripeSignatureVerificationError") throw err;
+      request.log.warn("Stripe webhook signature did not match");
+      return reply.code(400).send({ error: "Invalid signature" });
     }
 
     const client = await db.connect();
     try {
       await client.query("BEGIN");
+      // Claim the event first. A duplicate delivery waits here and then finds it already handled,
+      // so the same payment can never be counted twice.
+      const claimed = await client.query(
+        `insert into webhook_events (provider, event_id, type, payload)
+         values ('stripe', $1, $2, $3::jsonb)
+         on conflict (provider, event_id) do nothing`,
+        [event.id, event.type, JSON.stringify(event)]
+      );
+      if (!claimed.rowCount) {
+        await client.query("ROLLBACK");
+        return { received: true };
+      }
 
       switch (event.type) {
         case "payment_intent.succeeded": {
@@ -3075,7 +3062,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
           const pi = event.data.object as unknown as Record<string, unknown>;
           const metadata = (pi.metadata || {}) as Record<string, string>;
           await client.query(
-            "update donations set status = 'failed' where stripe_payment_intent_id = $1",
+            "update donations set status = 'failed' where stripe_payment_intent_id = $1 and status = 'pending'",
             [pi.id]
           );
           recordPaymentFailure({
@@ -3215,13 +3202,13 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
               try {
                 const stripe = getStripe();
                 const stripeSub = await stripe.subscriptions.retrieve(sid, {
-                  expand: ["latest_invoice.payment_intent"],
+                  expand: SUBSCRIPTION_EXPAND,
                 });
                 const subRecord = stripeSub as unknown as Record<string, unknown>;
-                applySubscriptionPaidHeuristic(subRecord);
                 await upsertOrgSubscriptionFromStripe(subRecord);
               } catch (err) {
                 app.log.error({ err }, "checkout.session.completed: subscription sync failed");
+                if (!isPermanentSyncError(err)) throw err;
               }
             }
           }
@@ -3240,12 +3227,13 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
             const subscriptionId = String(sub.id || "");
             if (!subscriptionId) break;
             const fullSub = await stripe.subscriptions.retrieve(subscriptionId, {
-              expand: ["latest_invoice.payment_intent"],
+              expand: SUBSCRIPTION_EXPAND,
             });
             const subRecord = fullSub as unknown as Record<string, unknown>;
             await upsertOrgSubscriptionFromStripe(subRecord, orgId);
           } catch (err) {
             app.log.error({ err, orgId }, "customer.subscription.*: sync failed");
+            if (!isPermanentSyncError(err)) throw err;
           }
           break;
         }
@@ -3260,6 +3248,7 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
               await upsertOrgSubscriptionFromStripe(sub, orgId);
             } catch (err) {
               app.log.error({ err, orgId, subscriptionId }, "customer.subscription.deleted: sync failed");
+              if (!isPermanentSyncError(err)) throw err;
             }
           } else if (subscriptionId) {
             await client.query(
@@ -3275,72 +3264,55 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
 
         case "invoice.paid": {
           const invoice = event.data.object as unknown as Record<string, unknown>;
-          const subscriptionId = invoice.subscription as string | null;
-          // Persist subscription revenue for admin dashboards.
-          // (We keep entitlements admin-controlled; this is purely for reporting.)
-          try {
-            const invId = String(invoice.id || "").trim();
-            const paid = Number((invoice as any).amount_paid ?? (invoice as any).total ?? 0);
-            const currency = String((invoice as any).currency || "usd").toLowerCase();
-            const paidAtUnix = Number((invoice as any).status_transitions?.paid_at ?? 0);
-            const paidAt = paidAtUnix ? new Date(paidAtUnix * 1000).toISOString() : null;
-            const custId = String((invoice as any).customer || "").trim() || null;
-
-            if (invId && subscriptionId) {
-              // Resolve org_id from subscription metadata.
-              let orgId: string | null = null;
-              if (env.STRIPE_SECRET_KEY) {
-                try {
-                  const stripe = getStripe();
-                  const sub = await stripe.subscriptions.retrieve(subscriptionId);
-                  const meta = ((sub as any)?.metadata || {}) as Record<string, string>;
-                  const mOrg = String(meta.org_id || "").trim();
-                  if (mOrg) orgId = mOrg;
-                } catch {
-                  // best-effort
-                }
-              }
-
-              await client.query(
-                `insert into subscription_payments
-                   (stripe_invoice_id, org_id, stripe_subscription_id, stripe_customer_id, currency, amount, paid_at)
-                 values ($1, $2, $3, $4, $5, $6, $7)
-                 on conflict (stripe_invoice_id) do nothing`,
-                [invId, orgId, subscriptionId, custId, currency || "usd", (paid || 0) / 100, paidAt]
-              );
-            }
-          } catch {
-            // ignore reporting failures
-          }
-          if (subscriptionId && env.STRIPE_SECRET_KEY) {
-            try {
-              const stripe = getStripe();
-              const stripeSub = await stripe.subscriptions.retrieve(subscriptionId, {
-                expand: ["latest_invoice.payment_intent"],
-              });
-              const subRecord = stripeSub as unknown as Record<string, unknown>;
-              applySubscriptionPaidHeuristic(subRecord);
-              await upsertOrgSubscriptionFromStripe(subRecord);
-            } catch (err) {
-              app.log.error({ err, subscriptionId }, "invoice.paid: subscription sync failed");
-              await client.query(`update org_subscriptions set updated_at = now() where stripe_subscription_id = $1`, [
+          const subscriptionId = subscriptionIdFromInvoice(invoice);
+          if (!subscriptionId) break;
+          const amountPaid = Number(invoice.amount_paid ?? 0);
+          // $0 trial invoices are not revenue.
+          if (amountPaid > 0) {
+            const transitions = invoice.status_transitions as { paid_at?: number } | undefined;
+            const paidAt = transitions?.paid_at ? new Date(transitions.paid_at * 1000).toISOString() : new Date().toISOString();
+            await client.query(
+              `insert into subscription_payments
+                 (stripe_invoice_id, org_id, stripe_subscription_id, stripe_customer_id, currency, amount, paid_at)
+               values ($1,
+                 (select o.id from organizations o where o.id = coalesce($2,
+                   (select s.org_id from org_subscriptions s where s.stripe_subscription_id = $3 limit 1))),
+                 $3, $4, $5, $6, $7)
+               on conflict (stripe_invoice_id) do nothing`,
+              [
+                String(invoice.id || ""),
+                orgIdFromInvoice(invoice),
                 subscriptionId,
-              ]);
-            }
-          } else if (subscriptionId) {
-            await client.query(`update org_subscriptions set updated_at = now() where stripe_subscription_id = $1`, [
-              subscriptionId,
-            ]);
+                stripeId(invoice.customer as string | { id?: string } | null),
+                String(invoice.currency || "usd").toLowerCase(),
+                amountPaid / 100,
+                paidAt,
+              ]
+            );
           }
+          await syncSubscriptionById(subscriptionId, orgIdFromInvoice(invoice));
           break;
         }
 
         case "invoice.payment_failed": {
           const invoice = event.data.object as unknown as Record<string, unknown>;
-          const subscriptionId = invoice.subscription as string | null;
-          if (subscriptionId) {
-            // Preserve admin-controlled tier/status; only update timestamps from failed payments.
-            await client.query(`update org_subscriptions set updated_at = now() where stripe_subscription_id = $1`, [subscriptionId]);
+          const subscriptionId = subscriptionIdFromInvoice(invoice);
+          if (subscriptionId) await syncSubscriptionById(subscriptionId, orgIdFromInvoice(invoice));
+          break;
+        }
+
+        case "charge.refunded":
+        case "charge.dispute.created":
+        case "charge.dispute.closed": {
+          const object = event.data.object as unknown as Record<string, unknown>;
+          const paymentIntentId = stripeId(object.payment_intent as string | { id?: string } | null);
+          if (!paymentIntentId) break;
+          const result = await syncDonationRefundState(getStripe(), paymentIntentId, client);
+          if (result.alreadyPaidOut) {
+            app.log.error(
+              { paymentIntentId, type: event.type },
+              "Refund or dispute on a donation that was already paid out: recover it from the organization in Stripe"
+            );
           }
           break;
         }
@@ -3356,13 +3328,6 @@ document.getElementById('devBtn')?.addEventListener('click',()=>finish('dev-bypa
           break;
         }
       }
-
-      await client.query(
-        `insert into webhook_events (provider, event_id, type, payload)
-         values ('stripe', $1, $2, $3::jsonb)
-         on conflict (provider, event_id) do nothing`,
-        [event.id, event.type, JSON.stringify(event)]
-      );
 
       await client.query("COMMIT");
     } catch (err) {

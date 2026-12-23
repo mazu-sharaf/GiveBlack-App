@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { fetchDonations, reconcilePendingDonationsWithStripe, bulkDeleteDonations } from "@/lib/api";
 import { getCurrentRole } from "@/lib/admin-auth";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Badge } from "@/components/ui/badge";
+import { PageHeader, StatusBadge, formatUsd } from "@/components/admin-ui";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,19 +18,15 @@ import { format } from "date-fns";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import DemoRankSection from "./DemoRankSection";
 
-const STATUS_COLORS: Record<string, string> = {
-  succeeded: "bg-primary/20 text-primary border-primary/30",
-  pending: "bg-amber-500/20 text-amber-400 border-amber-500/30",
-  failed: "bg-red-500/20 text-red-400 border-red-500/30",
-};
-
 export default function DonationsPage() {
   const navigate = useNavigate();
   const [donations, setDonations] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get("search") || "");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [status, setStatus] = useState("succeeded");
   const [feeDetail, setFeeDetail] = useState<Record<string, unknown> | null>(null);
   const [total, setTotal] = useState(0);
   const [reconciling, setReconciling] = useState(false);
@@ -43,11 +40,11 @@ export default function DonationsPage() {
   const load = async () => {
     setLoading(true);
     try {
-      const params: Record<string, string> = { status: "succeeded" };
-      if (search) params.search = search;
-      if (dateFrom) params.date_from = dateFrom;
-      if (dateTo) params.date_to = dateTo;
-      const res = await fetchDonations(params);
+      const query: Record<string, string> = status === "all" ? {} : { status };
+      if (search) query.search = search;
+      if (dateFrom) query.date_from = dateFrom;
+      if (dateTo) query.date_to = dateTo;
+      const res = await fetchDonations(query);
       setDonations(res.donations || []);
       setTotal(res.total || 0);
     } catch (err: unknown) {
@@ -57,7 +54,7 @@ export default function DonationsPage() {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [status]);
 
   const handleSearch = (e: React.FormEvent) => { e.preventDefault(); load(); };
 
@@ -142,8 +139,8 @@ export default function DonationsPage() {
     }
   };
 
-  const totalAmount = donations.reduce((s, d) => s + Number(d.amount || 0), 0);
-  const totalFees = donations.reduce((s, d) => s + Number(d.platform_fee || 0), 0);
+  const totalAmount = donations.reduce((s, d) => s + Number(d.amount || 0) - Number(d.refunded_amount || 0), 0);
+  const totalFees = donations.reduce((s, d) => s + Number(d.platform_fee || 0) * (1 - Number(d.refunded_amount || 0) / Math.max(0.01, Number(d.amount || 0))), 0);
 
   const exportCSV = () => {
     const header = "Date,Donor,Email,Organization,Amount,Fee,Net,Status,EducationPartner,PartnerReinvest,GeneralReinvest\n";
@@ -163,18 +160,11 @@ export default function DonationsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold flex items-center gap-2"><Heart className="h-6 w-6" /> Donations</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Real Stripe gifts and a separate demo rank manager for the My Impact leaderboard.
-          </p>
-        </div>
-      </div>
+      <PageHeader title="Donations" subtitle="Every gift made through GiveBlack." />
 
       <Tabs defaultValue="real">
         <TabsList>
-          <TabsTrigger value="real">Real donations</TabsTrigger>
+          <TabsTrigger value="real">Donations</TabsTrigger>
           <TabsTrigger value="demo-rank" className="gap-1.5">
             <Trophy className="h-4 w-4" /> Demo rank
           </TabsTrigger>
@@ -184,7 +174,7 @@ export default function DonationsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="text-sm text-muted-foreground">
-            {total} succeeded donation{total === 1 ? "" : "s"} -- Total: ${totalAmount.toLocaleString()} -- Fees: ${totalFees.toLocaleString()}
+{total.toLocaleString()} {total === 1 ? "donation" : "donations"}. {formatUsd(totalAmount)} on this page, {formatUsd(totalFees)} in fees.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -202,13 +192,23 @@ export default function DonationsPage() {
       <Card>
         <CardContent className="pt-6 space-y-3">
           <div className="flex flex-col sm:flex-row gap-3">
-            <form onSubmit={handleSearch} className="flex gap-2">
+            <form onSubmit={handleSearch} className="flex flex-1 gap-2">
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input placeholder="Search by donor, email, or organization..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+                <Input placeholder="Donor, email or organization" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
               </div>
               <Button type="submit" variant="secondary">Search</Button>
             </form>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger className="sm:ml-auto sm:w-44" aria-label="Status"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="succeeded">Paid</SelectItem>
+                <SelectItem value="refunded">Refunded</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="failed">Failed</SelectItem>
+                <SelectItem value="all">All</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="flex items-center gap-2 flex-1">
@@ -245,11 +245,11 @@ export default function DonationsPage() {
                     <TableHead>Donor</TableHead>
                     <TableHead>Organization</TableHead>
                     <TableHead className="text-right">Amount</TableHead>
-                    <TableHead className="text-right">Fee</TableHead>
+                    <TableHead className="text-right">Platform fee</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Date</TableHead>
-                    <TableHead className="max-w-[120px]">Partner</TableHead>
-                    <TableHead className="w-16">Fees</TableHead>
+                    <TableHead className="max-w-[120px]">Education partner</TableHead>
+                    <TableHead className="w-16"><span className="sr-only">Breakdown</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -268,19 +268,19 @@ export default function DonationsPage() {
                         <div className="min-w-0">
                           <p className="font-medium truncate">
                             {String(d.donor_name || "Unknown")}
-                            {d.is_anonymous && <span className="ml-1.5 text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded-full font-medium">Anonymous</span>}
+                            {d.is_anonymous && <span className="ml-1.5 text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-medium">Anonymous</span>}
                           </p>
                           <p className="text-xs text-muted-foreground truncate">{d.is_anonymous ? "-" : String(d.user_email || "")}</p>
                         </div>
                       </TableCell>
-                      <TableCell className="text-muted-foreground truncate max-w-[150px]">{String(d.org_name || "--")}</TableCell>
-                      <TableCell className="text-right font-semibold text-primary">${Number(d.amount).toLocaleString()}</TableCell>
+                      <TableCell className="text-muted-foreground truncate max-w-[150px]">{String(d.org_name || "-")}</TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">{formatUsd(Number(d.amount))}{Number(d.refunded_amount) > 0 && <span className="block text-xs font-normal text-muted-foreground">{formatUsd(Number(d.refunded_amount))} refunded</span>}</TableCell>
                       <TableCell className="text-right text-muted-foreground whitespace-nowrap">${Number(d.platform_fee || 0).toFixed(2)}</TableCell>
                       <TableCell>
-                        <Badge variant="outline" className={STATUS_COLORS[String(d.status)] || ""}>{String(d.status || "pending")}</Badge>
+                        <StatusBadge status={String(d.status || "pending")} />
                       </TableCell>
                       <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {d.created_at ? format(new Date(d.created_at as string), "MMM d, yyyy") : "--"}
+                        {d.created_at ? format(new Date(d.created_at as string), "MMM d, yyyy") : "-"}
                       </TableCell>
                       <TableCell className="text-muted-foreground text-xs truncate max-w-[120px]">
                         {d.education_partner_name ? String(d.education_partner_name) : "-"}
@@ -290,6 +290,7 @@ export default function DonationsPage() {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8"
+                          aria-label="See how this gift was split"
                           onClick={(e) => { e.stopPropagation(); setFeeDetail(d); }}
                         >
                           <DollarSign className="h-4 w-4" />
@@ -366,7 +367,7 @@ export default function DonationsPage() {
       <Dialog open={!!feeDetail} onOpenChange={() => setFeeDetail(null)}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Fee Breakdown</DialogTitle>
+            <DialogTitle>How this gift was split</DialogTitle>
           </DialogHeader>
           {feeDetail && (() => {
             const amount = Number(feeDetail.amount || 0);
@@ -386,17 +387,17 @@ export default function DonationsPage() {
                   <span className="font-semibold">${amount.toLocaleString()}</span>
                 </div>
                 <div className="border-t border-border pt-2 space-y-2">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Fee Breakdown</p>
+                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">How this gift was split</p>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Platform Fee</span>
                     <span className="text-amber-400">${platformFee.toFixed(2)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Processing Fee (Stripe)</span>
+                    <span className="text-muted-foreground">Stripe fee (estimate, paid by GiveBlack)</span>
                     <span className="text-amber-400">${processingFee.toFixed(2)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Reinvest (total)</span>
+                    <span className="text-muted-foreground">Black education</span>
                     <span className="text-cyan-400">${reinvestAmount.toFixed(2)}</span>
                   </div>
                   {(partnerReinvest > 0 || generalReinvest > 0) && (
@@ -434,7 +435,7 @@ export default function DonationsPage() {
                 </div>
                 <div className="border-t border-border pt-2">
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground font-medium">Net to Organization</span>
+                    <span className="text-muted-foreground font-medium">To the organization</span>
                     <span className="text-primary font-semibold">${netToOrg.toFixed(2)}</span>
                   </div>
                 </div>
@@ -445,7 +446,7 @@ export default function DonationsPage() {
                   </div>
                   <div className="flex justify-between text-xs">
                     <span className="text-muted-foreground">Organization</span>
-                    <span>{String(feeDetail.org_name || "--")}</span>
+                    <span>{String(feeDetail.org_name || "-")}</span>
                   </div>
                   {feeDetail.education_partner_name && (
                     <div className="flex justify-between text-xs">
@@ -461,11 +462,11 @@ export default function DonationsPage() {
                   )}
                   <div className="flex justify-between text-xs">
                     <span className="text-muted-foreground">Status</span>
-                    <Badge variant="outline" className={STATUS_COLORS[String(feeDetail.status)] || ""}>{String(feeDetail.status || "pending")}</Badge>
+                    <StatusBadge status={String(feeDetail.status || "pending")} />
                   </div>
                   <div className="flex justify-between text-xs">
                     <span className="text-muted-foreground">Date</span>
-                    <span>{feeDetail.created_at ? format(new Date(feeDetail.created_at as string), "MMM d, yyyy HH:mm") : "--"}</span>
+                    <span>{feeDetail.created_at ? format(new Date(feeDetail.created_at as string), "MMM d, yyyy HH:mm") : "-"}</span>
                   </div>
                 </div>
               </div>

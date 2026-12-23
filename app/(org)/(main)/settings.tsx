@@ -507,30 +507,15 @@ export default function SettingsTab() {
             <Ionicons name="chevron-forward" size={16} color={c.textMuted} />
           </Pressable>
           <Pressable
-            style={[styles.aboutRow, { borderBottomWidth: 1, borderBottomColor: c.border }]}
+            style={[styles.aboutRow, { borderBottomWidth: 0 }]}
             onPress={() => router.push("/(org)/payouts")}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
               <Ionicons name="card-outline" size={20} color={c.textMuted} />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.settingText, { color: c.text }]}>Payouts & payments</Text>
+                <Text style={[styles.settingText, { color: c.text }]}>Payouts</Text>
                 <Text style={[styles.aboutValue, { color: c.textMuted, marginTop: 2 }]}>
-                  Stripe account id (mandatory) and bank details
-                </Text>
-              </View>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={c.textMuted} />
-          </Pressable>
-          <Pressable
-            style={[styles.aboutRow, { borderBottomWidth: 0 }]}
-            onPress={() => router.push("/(org)/payment-history")}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
-              <Ionicons name="time-outline" size={20} color={c.textMuted} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.settingText, { color: c.text }]}>Payment history</Text>
-                <Text style={[styles.aboutValue, { color: c.textMuted, marginTop: 2 }]}>
-                  Releases and transfer history
+                  Balance, history and bank account
                 </Text>
               </View>
             </View>

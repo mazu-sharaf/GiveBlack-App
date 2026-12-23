@@ -234,12 +234,12 @@ export default function HomeScreen() {
             label="Total donated"
             amount={
               donationSummary
-                ? `$${(donationSummary.total_amount_cents / 100).toFixed(2)}`
+                ? `$${(donationSummary.total_amount_cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                 : `$${totalDonated.toFixed(2)}`
             }
             secondaryLabel={donationSummary?.rank ? "Global rank" : undefined}
             secondaryValue={donationSummary?.rank ? `#${donationSummary.rank}` : undefined}
-            primaryLabel="Browse campaigns"
+            primaryLabel="Donate"
             onPrimaryAction={() => router.push("/all-campaigns")}
             secondaryActionLabel="View impact"
             onSecondaryAction={() => router.push("/(account)/impact")}
@@ -275,18 +275,18 @@ export default function HomeScreen() {
 
         <AnimatedEntrance index={2} variant="section">
         <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: c.text }]}>Featured Campaigns</Text>
+          <Text style={[styles.sectionTitle, { color: c.text }]}>Featured campaigns</Text>
           <Pressable onPress={() => router.push("/all-campaigns?featured=1")}>
-            <Text style={[styles.seeAll, { color: c.green }]}>More featured</Text>
+            <Text style={[styles.seeAll, { color: c.green }]}>See all</Text>
           </Pressable>
         </View>
         {featuredCampaigns.length === 0 ? (
           showFeedLoading ? null : (
           <View style={[styles.emptyState, { backgroundColor: c.cardBg }]}>
             <Ionicons name="star-outline" size={34} color={c.textMuted} />
-            <Text style={[styles.emptyStateTitle, { color: c.text }]}>No featured campaigns yet</Text>
+            <Text style={[styles.emptyStateTitle, { color: c.text }]}>New campaigns are on the way</Text>
             <Text style={[styles.emptyStateDesc, { color: c.textMuted }]}>
-              Featured campaigns are selected by admins.
+              Browse the latest campaigns below.
             </Text>
           </View>
           )
@@ -339,7 +339,7 @@ export default function HomeScreen() {
 
         <AnimatedEntrance index={4} variant="section">
         <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: c.text }]}>Latest Campaign</Text>
+          <Text style={[styles.sectionTitle, { color: c.text }]}>Latest campaigns</Text>
           <Pressable onPress={() => router.push("/all-campaigns")}>
             <Text style={[styles.seeAll, { color: c.green }]}>See all</Text>
           </Pressable>

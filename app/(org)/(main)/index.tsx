@@ -9,7 +9,6 @@ import {
   RefreshControl,
   Alert,
   BackHandler,
-  Platform,
 } from "react-native";
 import { useSafeInsets } from "@/lib/safe-area";
 import { useThemeColors } from "@/context/ThemeContext";
@@ -17,8 +16,6 @@ import { useAuth } from "@/context/AuthContext";
 import { donorDisplayName } from "@/lib/donor-display";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect, useNavigation } from "expo-router";
-import { apiPost } from "@/lib/query-client";
-import * as WebBrowser from "expo-web-browser";
 
 interface SubData {
   org_id: string | null;
@@ -93,6 +90,8 @@ export default function OrgDashboardHome() {
   const [totalRaised, setTotalRaised] = useState(0);
   const [totalDonors, setTotalDonors] = useState(0);
   const [monthRaised, setMonthRaised] = useState(0);
+  const [bankReady, setBankReady] = useState<boolean | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const exitConfirmShownRef = useRef(false);
   const showExitConfirmation = useCallback(() => {
@@ -148,6 +147,7 @@ export default function OrgDashboardHome() {
 
   const loadData = useCallback(async () => {
     if (!session) return;
+    setLoadFailed(false);
     try {
       try {
         const subRes = await fetchWithAuth("/api/charity/my-subscription", { method: "GET" });
@@ -158,6 +158,10 @@ export default function OrgDashboardHome() {
       } catch {
         // silent – keep existing cached value
       }
+
+      fetchWithAuth("/api/org/connect/status", { method: "GET" })
+        .then(async (res) => { if (res.ok) setBankReady(Boolean((await res.json()).payouts_enabled)); })
+        .catch(() => {});
 
       const campRes = await fetchWithAuth("/api/org/my-campaigns", { method: "GET" });
       const campJson = campRes.ok ? ((await campRes.json()) as MyCampaignsPayload) : {};
@@ -207,6 +211,7 @@ export default function OrgDashboardHome() {
       }
     } catch (e) {
       console.log("Dashboard load error:", e);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -226,66 +231,16 @@ export default function OrgDashboardHome() {
 
   const tier = subData?.subscription.tier ?? "free";
   const tierLabel = tier.charAt(0).toUpperCase() + tier.slice(1);
-  const cancelAtPeriodEnd = Boolean(subData?.subscription.cancel_at_period_end);
-  const nextBilling = subData?.subscription.current_period_end
-    ? new Date(subData.subscription.current_period_end).toLocaleDateString("en-US", {
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-      })
-    : null;
+  const planFailed = subData?.subscription.status === "past_due" || subData?.subscription.status === "unpaid";
+  const planNote = planFailed
+    ? "Payment failed"
+    : subData?.subscription.cancel_at_period_end
+      ? "Ending"
+      : subData?.subscription.status === "trialing"
+        ? "Free trial"
+        : "Active";
   const activeCampaigns = campaigns.filter((c) => c.status === "active").length;
   const maxCampaigns = subData?.subscription.limits.max_community_campaigns ?? 1;
-  const maxGoal = subData?.subscription.limits.max_goal_per_campaign ?? 5000;
-
-  async function openBillingPortal() {
-    const token = session?.accessToken ?? "";
-    if (!token || !subData?.org_id) return;
-    try {
-      const res = await apiPost<{ url?: string }>(
-        "/api/subscriptions/create-portal-session",
-        { org_id: subData.org_id },
-        token
-      );
-      if (res.url) {
-        if (Platform.OS === "web") {
-          // @ts-expect-error web-only
-          window.location.href = res.url;
-        } else {
-          await WebBrowser.openBrowserAsync(res.url);
-        }
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Could not open billing.";
-      Alert.alert("Unable to open billing", msg);
-    }
-  }
-
-  async function cancelPlan() {
-    const token = session?.accessToken ?? "";
-    if (!token || !subData?.org_id) return;
-    try {
-      await apiPost("/api/subscriptions/cancel-native", { org_id: subData.org_id }, token);
-      await loadData();
-      Alert.alert("Canceled", "Your plan will remain active until the end of the billing period.");
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Could not cancel plan.";
-      Alert.alert("Unable to cancel", msg);
-    }
-  }
-
-  async function resumePlan() {
-    const token = session?.accessToken ?? "";
-    if (!token || !subData?.org_id) return;
-    try {
-      await apiPost("/api/subscriptions/resume-native", { org_id: subData.org_id }, token);
-      await loadData();
-      Alert.alert("Resumed", "Your subscription will renew normally.");
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Could not resume plan.";
-      Alert.alert("Unable to resume", msg);
-    }
-  }
 
   if (loading) {
     return (
@@ -311,103 +266,40 @@ export default function OrgDashboardHome() {
           </Text>
         </View>
 
-        <View style={[styles.planCard, { backgroundColor: c.green }]}>
-          <View style={styles.planCardHeader}>
-            <View>
-              <Text style={styles.planLabel}>Current Plan</Text>
-              <Text style={styles.planTier}>{tierLabel}</Text>
-            </View>
-            <View style={styles.planBadge}>
-              <Ionicons name="diamond" size={16} color="#fff" />
-              <Text style={styles.planBadgeText}>{subData?.subscription.status || "active"}</Text>
-            </View>
-          </View>
-          <View style={styles.planStats}>
-            <View style={styles.planStat}>
-              <Text style={styles.planStatValue}>
-                {Math.max(subData?.organization_campaign_count ?? 0, campaigns.length)}/{maxCampaigns === 999999 ? "∞" : maxCampaigns}
-              </Text>
-              <Text style={styles.planStatLabel}>Campaigns</Text>
-            </View>
-            <View style={[styles.planDivider, { backgroundColor: "rgba(255,255,255,0.2)" }]} />
-            <View style={styles.planStat}>
-              <Text style={styles.planStatValue}>${maxGoal >= 999999 ? "∞" : maxGoal.toLocaleString()}</Text>
-              <Text style={styles.planStatLabel}>Max Goal</Text>
-            </View>
-          </View>
-          {/* Manage subscription — full-width pill (row parent alone caused iOS corner/padding glitches) */}
-          <View style={styles.upgradeRow}>
-            <Pressable
-              style={styles.upgradeBtn}
-              onPress={() => router.push("/(org)/subscriptions")}
-            >
-              <Text style={[styles.upgradeBtnText, { color: c.green }]}>
-                {tier === "free" ? "Upgrade Plan" : "Change Plan"}
-              </Text>
-              <Ionicons name="arrow-forward" size={14} color={c.green} />
-            </Pressable>
-          </View>
-
-          {tier !== "free" && (
-            <View style={styles.subActionsRow}>
-              <Pressable style={[styles.subMiniBtn, { backgroundColor: "rgba(255,255,255,0.18)" }]} onPress={openBillingPortal}>
-                <Ionicons name="card-outline" size={14} color="#fff" />
-                <Text style={styles.subMiniBtnText}>Manage Billing</Text>
-              </Pressable>
-              {cancelAtPeriodEnd ? (
-                <Pressable style={[styles.subMiniBtn, { backgroundColor: "rgba(255,255,255,0.18)" }]} onPress={resumePlan}>
-                  <Ionicons name="refresh-outline" size={14} color="#fff" />
-                  <Text style={styles.subMiniBtnText}>Resume</Text>
-                </Pressable>
-              ) : (
-                <Pressable
-                  style={[styles.subMiniBtn, { backgroundColor: "rgba(255,255,255,0.18)" }]}
-                  onPress={() => {
-                    Alert.alert(
-                      "Cancel Plan",
-                      `Cancel your plan? You'll keep access until ${nextBilling || "the end of the billing period"}.`,
-                      [
-                        { text: "Keep plan", style: "cancel" },
-                        { text: "Cancel", style: "destructive", onPress: () => void cancelPlan() },
-                      ]
-                    );
-                  }}
-                >
-                  <Ionicons name="close-circle-outline" size={14} color="#fff" />
-                  <Text style={styles.subMiniBtnText}>Cancel</Text>
-                </Pressable>
-              )}
-            </View>
-          )}
-        </View>
-
-        <View style={styles.quickActions}>
+        {loadFailed && (
+          <Text style={[styles.alertBody, { color: c.warningAmber, marginBottom: 12 }]}>Could not refresh. Pull down to try again.</Text>
+        )}
+        {planFailed && (
           <Pressable
-            style={[styles.quickAction, { backgroundColor: c.cardBg, borderColor: c.border }]}
-            onPress={() => router.push("/(org)/campaigns")}
+            style={[styles.alertCard, { backgroundColor: c.warningAmber + "18", borderColor: c.warningAmber + "55" }]}
+            onPress={() => router.push("/(org)/subscriptions")}
           >
-            <View style={[styles.quickActionIcon, { backgroundColor: c.green + "15" }]}>
-              <Ionicons name="add-circle" size={22} color={c.green} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.alertTitle, { color: c.text }]}>Your plan payment failed</Text>
+              <Text style={[styles.alertBody, { color: c.textMuted }]}>Update your card to get your plan back.</Text>
             </View>
-            <Text style={[styles.quickActionText, { color: c.text }]}>Create Campaign</Text>
+            <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
           </Pressable>
+        )}
+        {bankReady === false && (
           <Pressable
-            style={[styles.quickAction, { backgroundColor: c.cardBg, borderColor: c.border }]}
-            onPress={() => router.push("/(org)/donations")}
+            style={[styles.alertCard, { backgroundColor: c.green + "18", borderColor: c.green + "55" }]}
+            onPress={() => router.push("/(org)/payouts")}
           >
-            <View style={[styles.quickActionIcon, { backgroundColor: c.indigoAccent + "15" }]}>
-              <Ionicons name="analytics" size={22} color={c.indigoAccent} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.alertTitle, { color: c.text }]}>Connect your bank</Text>
+              <Text style={[styles.alertBody, { color: c.textMuted }]}>You need this before donations can be paid to you.</Text>
             </View>
-            <Text style={[styles.quickActionText, { color: c.text }]}>View Analytics</Text>
+            <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
           </Pressable>
-        </View>
+        )}
 
         <View style={styles.statsGrid}>
           {[
-            { label: "Total Raised", value: `$${totalRaised.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`, icon: "trending-up" as const, color: c.statusActive },
-            { label: "This Month", value: `$${monthRaised.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`, icon: "calendar" as const, color: c.indigoAccent },
-            { label: "Total Donors", value: totalDonors.toString(), icon: "people" as const, color: c.warningAmber },
-            { label: "Active Campaigns", value: activeCampaigns.toString(), icon: "megaphone" as const, color: c.pinkAccent },
+            { label: "Received, all time", value: `$${totalRaised.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`, icon: "trending-up" as const, color: c.statusActive },
+            { label: "This month", value: `$${monthRaised.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`, icon: "calendar" as const, color: c.indigoAccent },
+            { label: "Donors", value: totalDonors.toString(), icon: "people" as const, color: c.warningAmber },
+            { label: "Active campaigns", value: activeCampaigns.toString(), icon: "megaphone" as const, color: c.pinkAccent },
           ].map((stat, i) => (
             <View key={i} style={[styles.statCard, { backgroundColor: c.cardBg }]}>
               <View style={[styles.statIcon, { backgroundColor: stat.color + "12" }]}>
@@ -419,8 +311,42 @@ export default function OrgDashboardHome() {
           ))}
         </View>
 
+        <View style={styles.quickActions}>
+          <Pressable
+            style={[styles.quickAction, { backgroundColor: c.cardBg, borderColor: c.border }]}
+            onPress={() => router.push("/(org)/campaigns")}
+          >
+            <View style={[styles.quickActionIcon, { backgroundColor: c.green + "15" }]}>
+              <Ionicons name="add-circle" size={22} color={c.green} />
+            </View>
+            <Text style={[styles.quickActionText, { color: c.text }]}>New campaign</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.quickAction, { backgroundColor: c.cardBg, borderColor: c.border }]}
+            onPress={() => router.push("/(org)/payouts")}
+          >
+            <View style={[styles.quickActionIcon, { backgroundColor: c.indigoAccent + "15" }]}>
+              <Ionicons name="wallet" size={22} color={c.indigoAccent} />
+            </View>
+            <Text style={[styles.quickActionText, { color: c.text }]}>Payouts</Text>
+          </Pressable>
+        </View>
+
+        <Pressable
+          style={[styles.alertCard, { backgroundColor: c.cardBg, borderColor: c.border }]}
+          onPress={() => router.push("/(org)/subscriptions")}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.alertTitle, { color: c.text }]}>{tierLabel} plan</Text>
+            <Text style={[styles.alertBody, { color: c.textMuted }]}>
+              {planNote}, {campaigns.length} {maxCampaigns >= 999999 ? "campaigns, no limit" : `of ${maxCampaigns} campaigns used`}
+            </Text>
+          </View>
+          <Text style={[styles.seeAll, { color: c.green }]}>{planFailed ? "Update card" : tier === "free" ? "Upgrade" : "Manage"}</Text>
+        </Pressable>
+
         <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: c.text }]}>Recent Campaigns</Text>
+          <Text style={[styles.sectionTitle, { color: c.text }]}>Your campaigns</Text>
           <Pressable onPress={() => router.push("/(org)/campaigns")}>
             <Text style={[styles.seeAll, { color: c.green }]}>See all</Text>
           </Pressable>
@@ -434,7 +360,7 @@ export default function OrgDashboardHome() {
           </View>
         ) : (
           campaigns.slice(0, 4).map((camp) => {
-            const progress = camp.goal > 0 ? Math.min((camp.raised / camp.goal) * 100, 100) : 0;
+            const progress = parseMoney(camp.goal) > 0 ? Math.min((parseMoney(camp.raised) / parseMoney(camp.goal)) * 100, 100) : 0;
             const statusColor =
               camp.status === "active" ? c.statusActive :
               camp.status === "paused" ? c.statusPaused :
@@ -448,8 +374,8 @@ export default function OrgDashboardHome() {
                   </View>
                 </View>
                 <View style={styles.campaignAmounts}>
-                  <Text style={[styles.raisedAmount, { color: c.green }]}>${camp.raised.toLocaleString()}</Text>
-                  <Text style={[styles.goalAmount, { color: c.textMuted }]}> / ${camp.goal.toLocaleString()}</Text>
+                  <Text style={[styles.raisedAmount, { color: c.green }]}>${parseMoney(camp.raised).toLocaleString("en-US")}</Text>
+                  <Text style={[styles.goalAmount, { color: c.textMuted }]}> of ${parseMoney(camp.goal).toLocaleString("en-US")}</Text>
                 </View>
                 <View style={[styles.progressTrack, { backgroundColor: c.border }]}>
                   <View style={[styles.progressFill, { width: `${progress}%`, backgroundColor: c.green }]} />
@@ -462,7 +388,7 @@ export default function OrgDashboardHome() {
         {donations.length > 0 && (
           <>
             <View style={[styles.sectionHeader, { marginTop: 8 }]}>
-              <Text style={[styles.sectionTitle, { color: c.text }]}>Recent Donations</Text>
+              <Text style={[styles.sectionTitle, { color: c.text }]}>Recent donations</Text>
               <Pressable onPress={() => router.push("/(org)/donations")}>
                 <Text style={[styles.seeAll, { color: c.green }]}>See all</Text>
               </Pressable>
@@ -502,73 +428,6 @@ const styles = StyleSheet.create({
   welcomeSection: { marginTop: 12, marginBottom: 20 },
   welcomeText: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 14 },
   orgName: { fontFamily: "SpaceGrotesk_700Bold", fontSize: 26, marginTop: 2 },
-  planCard: {
-    borderRadius: 20,
-    padding: 20,
-    marginBottom: 20,
-  },
-  planCardHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-  },
-  planLabel: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 13, color: "rgba(255,255,255,0.7)" },
-  planTier: { fontFamily: "SpaceGrotesk_700Bold", fontSize: 24, color: "#fff", marginTop: 2 },
-  planBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: "rgba(255,255,255,0.2)",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  planBadgeText: { fontFamily: "SpaceGrotesk_500Medium", fontSize: 12, color: "#fff", textTransform: "capitalize" },
-  planStats: {
-    flexDirection: "row",
-    marginTop: 20,
-    gap: 0,
-  },
-  planStat: { flex: 1, alignItems: "center" },
-  planStatValue: { fontFamily: "SpaceGrotesk_700Bold", fontSize: 20, color: "#fff" },
-  planStatLabel: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 11, color: "rgba(255,255,255,0.7)", marginTop: 2 },
-  planDivider: { width: 1, height: 36, alignSelf: "center" },
-  upgradeRow: {
-    width: "100%",
-    marginTop: 16,
-  },
-  upgradeBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    backgroundColor: "#fff",
-    borderRadius: 14,
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    overflow: "hidden",
-  },
-  upgradeBtnText: { fontFamily: "SpaceGrotesk_600SemiBold", fontSize: 14 },
-  subActionsRow: {
-    flexDirection: "row",
-    gap: 10,
-    marginTop: 10,
-  },
-  subMiniBtn: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    borderRadius: 14,
-    paddingVertical: 11,
-    paddingHorizontal: 10,
-  },
-  subMiniBtnText: {
-    fontFamily: "SpaceGrotesk_600SemiBold",
-    fontSize: 13,
-    color: "#fff",
-  },
   quickActions: { flexDirection: "row", gap: 12, marginBottom: 20 },
   quickAction: {
     flex: 1,
@@ -655,6 +514,9 @@ const styles = StyleSheet.create({
     height: "100%",
     borderRadius: 3,
   },
+  alertCard: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 18, borderWidth: 1, padding: 16, marginBottom: 16 },
+  alertTitle: { fontFamily: "SpaceGrotesk_600SemiBold", fontSize: 15 },
+  alertBody: { fontFamily: "SpaceGrotesk_400Regular", fontSize: 13, marginTop: 2 },
   donationRow: {
     flexDirection: "row",
     alignItems: "center",

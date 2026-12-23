@@ -438,7 +438,10 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     const ok = await verifyPassword(body.password, user.password_hash);
     if (!ok) return reply.code(401).send({ error: "Invalid credentials" });
 
-    const desired = body.loginAs === "charity" ? ("charity_owner" as Role) : user.role;
+    // A password alone never opens a staff session: admin access goes through Google or an email code.
+    const isStaff = ["admin", "super_admin", "manager", "staff"].includes(user.role);
+    const desired =
+      body.loginAs === "charity" ? ("charity_owner" as Role) : isStaff ? ("donor" as Role) : user.role;
 
     // For charity sessions, require that their charity request is approved
     if (desired === "charity_owner") {

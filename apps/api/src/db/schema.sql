@@ -509,3 +509,27 @@ create table if not exists demo_rank_donations (
 
 create index if not exists demo_rank_donations_user_id_idx on demo_rank_donations (user_id);
 create index if not exists demo_rank_donations_updated_at_idx on demo_rank_donations (updated_at desc);
+
+-- Refund and dispute tracking
+alter table donations add column if not exists refunded_amount numeric(12,2) not null default 0;
+alter table donations add column if not exists refunded_at timestamptz null;
+
+-- One row per Connect payout. Saved before Stripe is called so a payout can be resumed, never repeated.
+create table if not exists payout_batches (
+  id uuid primary key default gen_random_uuid(),
+  org_id text not null references organizations(id) on delete restrict,
+  stripe_account_id text not null,
+  amount_cents bigint not null check (amount_cents > 0),
+  donation_count int not null default 0,
+  release_mode text not null default 'eligible_only',
+  status text not null default 'pending' check (status in ('pending', 'paid', 'failed')),
+  stripe_transfer_id text null unique,
+  error text null,
+  created_at timestamptz not null default now(),
+  paid_at timestamptz null
+);
+create unique index if not exists payout_batches_one_pending_per_org on payout_batches (org_id) where status = 'pending';
+create index if not exists payout_batches_org_idx on payout_batches (org_id, created_at desc);
+alter table donations add column if not exists payout_batch_id uuid null references payout_batches(id) on delete set null;
+alter table donations add column if not exists fund_slice_batch_id uuid null references payout_batches(id) on delete set null;
+create index if not exists donations_payout_batch_idx on donations (payout_batch_id) where payout_batch_id is not null;

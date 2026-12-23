@@ -208,7 +208,7 @@ function AuthenticatedAccountScreen() {
               {donationSummary ? (
                 <>
                   <Text style={[styles.profileStat, { color: c.textMuted }]} numberOfLines={1}>
-                    Total donated: ${(donationSummary.total_amount_cents / 100).toFixed(2)}
+                    Total donated: ${(donationSummary.total_amount_cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </Text>
                   {donationSummary.rank ? (
                     <Text style={[styles.profileStat, { color: c.green }]} numberOfLines={1}>
@@ -311,7 +311,7 @@ function AuthenticatedAccountScreen() {
           <View style={[styles.menuSep, { backgroundColor: c.border }]} />
           <MenuItem
             icon="log-out-outline"
-            label="Logout"
+            label="Log out"
             iconBg={c.iconBgRed}
             iconColor={c.iconFgRed}
             textColor={c.text}
@@ -326,7 +326,7 @@ function AuthenticatedAccountScreen() {
       <Modal visible={showLogoutModal} transparent animationType="fade">
         <Pressable style={[styles.modalOverlay, { backgroundColor: c.modalOverlay }]} onPress={() => setShowLogoutModal(false)}>
           <View style={[styles.modalCard, { backgroundColor: c.cardBg }]}>
-            <Text style={[styles.modalText, { color: c.text }]}>Are you sure you want to Logout?</Text>
+            <Text style={[styles.modalText, { color: c.text }]}>Log out of GiveBlack?</Text>
             <View style={styles.modalBtns}>
               <Pressable style={[styles.cancelBtn, { borderColor: c.green }]} onPress={() => setShowLogoutModal(false)}>
                 <Text style={[styles.cancelBtnText, { color: c.green }]}>Cancel</Text>
@@ -340,7 +340,7 @@ function AuthenticatedAccountScreen() {
                   resetNavigationStackThenReplace("/(tabs)");
                 }}
               >
-                <Text style={styles.okBtnText}>OK</Text>
+                <Text style={styles.okBtnText}>Log out</Text>
               </Pressable>
             </View>
           </View>

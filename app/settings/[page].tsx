@@ -1335,6 +1335,9 @@ function TransactionRow({ t, onPress, expanded }: { t: any; onPress: () => void;
   const status = String(t.status || "pending").toLowerCase();
   const isPending = status === "pending";
   const isFailed = status === "failed";
+  const refunded = status === "refunded" ? Number(t.amount || 0) : Number(t.refunded_amount || 0);
+  const statusText = isFailed ? "Failed" : isPending ? "Pending" : status === "refunded" ? "Refunded" : refunded > 0 ? "Partly refunded" : "Completed";
+  const statusTint = isFailed ? c.danger : isPending || refunded > 0 ? c.warningAmber : c.green;
   const displayTitle = t.org_name || t.title || "Transaction";
   const d = new Date(t.date);
   const dateStr = `${d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}, ${d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`;
@@ -1345,27 +1348,21 @@ function TransactionRow({ t, onPress, expanded }: { t: any; onPress: () => void;
         <View
           style={[
             s2.txIcon,
-            { backgroundColor: isTopup ? c.successBg : c.errorBg },
+            { backgroundColor: c.successBg },
           ]}
         >
           <Ionicons
-            name={isTopup ? "arrow-up" : "arrow-down"}
+            name={isTopup ? "arrow-up" : "heart"}
             size={18}
-            color={isTopup ? c.green : c.danger}
+            color={c.green}
           />
         </View>
         <View style={{ flex: 1 }}>
           <Text style={[s2.txTitle, { color: c.text }]}>{displayTitle}</Text>
           <Text style={[s2.txDate, { color: c.textLight }]}>{dateStr}</Text>
+          {statusText !== "Completed" && <Text style={[s2.txDate, { color: statusTint }]}>{statusText}</Text>}
         </View>
-        <Text
-          style={[
-            s2.txAmount,
-            { color: isTopup ? c.green : c.danger },
-          ]}
-        >
-          {isTopup ? "+" : "-"}${Number(t.amount || 0).toFixed(2)}
-        </Text>
+        <Text style={[s2.txAmount, { color: isFailed ? c.textLight : c.text }]}>${Number(t.amount || 0).toFixed(2)}</Text>
       </View>
       {expanded && (
         <View style={[s2.txDetail, { backgroundColor: c.inputBg }]}>
@@ -1375,17 +1372,29 @@ function TransactionRow({ t, onPress, expanded }: { t: any; onPress: () => void;
           </View>
           <View style={s2.txDetailRow}>
             <Text style={[s2.txDetailLabel, { color: c.textMuted }]}>Amount</Text>
-            <Text style={[s2.txDetailValue, { color: isTopup ? c.green : c.danger }]}>{isTopup ? "+" : "-"}${Number(t.amount || 0).toFixed(2)}</Text>
+            <Text style={[s2.txDetailValue, { color: c.text }]}>${Number(t.amount || 0).toFixed(2)}</Text>
           </View>
+          {refunded > 0 && (
+            <View style={s2.txDetailRow}>
+              <Text style={[s2.txDetailLabel, { color: c.textMuted }]}>Refunded</Text>
+              <Text style={[s2.txDetailValue, { color: c.text }]}>${refunded.toFixed(2)}</Text>
+            </View>
+          )}
+          {t.campaign_title ? (
+            <View style={s2.txDetailRow}>
+              <Text style={[s2.txDetailLabel, { color: c.textMuted }]}>Campaign</Text>
+              <Text style={[s2.txDetailValue, { color: c.text, flexShrink: 1, textAlign: "right" }]}>{t.campaign_title}</Text>
+            </View>
+          ) : null}
           <View style={s2.txDetailRow}>
             <Text style={[s2.txDetailLabel, { color: c.textMuted }]}>Date</Text>
             <Text style={[s2.txDetailValue, { color: c.text }]}>{dateStr}</Text>
           </View>
           <View style={s2.txDetailRow}>
             <Text style={[s2.txDetailLabel, { color: c.textMuted }]}>Status</Text>
-            <View style={[s2.txStatusBadge, { backgroundColor: isFailed ? c.errorBg : isPending ? c.warningBg : c.successBg }]}>
-              <Text style={[s2.txStatusText, { color: isFailed ? c.danger : isPending ? c.warningAmber : c.green }]}>
-                {isFailed ? "Failed" : isPending ? "Pending" : "Completed"}
+            <View style={[s2.txStatusBadge, { backgroundColor: isFailed ? c.errorBg : isPending || refunded > 0 ? c.warningBg : c.successBg }]}>
+              <Text style={[s2.txStatusText, { color: statusTint }]}>
+                {statusText}
               </Text>
             </View>
           </View>
@@ -1411,7 +1420,7 @@ function TransactionsPage() {
     }, [refresh])
   );
 
-  const filtered = transactions.filter((t) => String(t.title || "").toLowerCase().includes(search.toLowerCase()));
+  const filtered = transactions.filter((t) => `${t.title || ""} ${(t as any).campaign_title || ""}`.toLowerCase().includes(search.toLowerCase()));
 
   const grouped: Record<string, typeof transactions> = {};
   filtered.forEach((t) => {
@@ -1429,7 +1438,7 @@ function TransactionsPage() {
         <Ionicons name="search" size={18} color={c.textLight} />
         <TextInput
           style={[s2.searchInput, { color: c.text }]}
-          placeholder="Search transactions..."
+          placeholder="Search by organization or campaign"
           placeholderTextColor={c.textLight}
           value={search}
           onChangeText={setSearch}
@@ -1443,7 +1452,7 @@ function TransactionsPage() {
       {months.length === 0 && (
         <View style={s2.emptyState}>
           <Ionicons name="receipt-outline" size={48} color={c.textLight} />
-          <Text style={[s2.emptyText, { color: c.textLight }]}>No transactions yet</Text>
+          <Text style={[s2.emptyText, { color: c.textLight }]}>{search ? "Nothing matches your search" : "Your donations will show here"}</Text>
         </View>
       )}
       {months.map((month) => (

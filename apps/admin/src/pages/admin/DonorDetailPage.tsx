@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
+import { StatusBadge, formatUsd } from "@/components/admin-ui";
 import { toast } from "sonner";
 import { ArrowLeft, Mail, User, DollarSign, Calendar, Hash } from "lucide-react";
 import { format } from "date-fns";
@@ -32,7 +33,7 @@ export default function DonorDetailPage() {
       const decodedEmail = decodeURIComponent(email);
       try {
         const [donRes, profRes] = await Promise.all([
-          fetchDonations({ search: decodedEmail, limit: 200, status: "succeeded" }),
+          fetchDonations({ search: decodedEmail, limit: 200 }),
           dbQuerySingle<UserProfile>("profiles", {
             filters: [{ column: "email", op: "eq", value: decodedEmail }],
           }).catch(() => ({ data: null })),
@@ -49,8 +50,9 @@ export default function DonorDetailPage() {
   }, [email]);
 
   const decodedEmail = email ? decodeURIComponent(email) : "";
-  const totalDonated = donations.reduce((s, d) => s + Number(d.amount), 0);
-  const donorName = donations.find((d) => d.donor_name)?.donor_name || profile?.name || "Unknown Donor";
+  const paid = donations.filter((d) => d.status === "succeeded");
+  const totalDonated = paid.reduce((s, d) => s + Number(d.amount) - Number(d.refunded_amount || 0), 0);
+  const donorName = donations.find((d) => d.donor_name && !d.is_anonymous)?.donor_name || profile?.name || decodedEmail;
 
   if (loading) {
     return (
@@ -64,7 +66,7 @@ export default function DonorDetailPage() {
   return (
     <div className="space-y-6 max-w-4xl">
       <Button variant="ghost" size="sm" onClick={() => navigate("/donations")}>
-        <ArrowLeft className="h-4 w-4 mr-1" /> Back to Donations
+        <ArrowLeft className="h-4 w-4 mr-1" /> Back to donations
       </Button>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -85,11 +87,11 @@ export default function DonorDetailPage() {
             <div className="space-y-2 text-sm">
               <div className="flex items-center gap-2">
                 <DollarSign className="h-4 w-4 text-muted-foreground" />
-                <span>Total: <strong className="text-primary">${totalDonated.toLocaleString()}</strong></span>
+                <span>Total: <strong className="text-primary">{formatUsd(totalDonated)}</strong></span>
               </div>
               <div className="flex items-center gap-2">
                 <Hash className="h-4 w-4 text-muted-foreground" />
-                <span>Donations: <strong>{donations.length}</strong></span>
+                <span>Donations: <strong>{paid.length}</strong></span>
               </div>
               {profile && (
                 <>
@@ -135,13 +137,13 @@ export default function DonorDetailPage() {
                 <TableBody>
                   {donations.map((d) => (
                     <TableRow key={d.id}>
-                      <TableCell className="font-medium">{d.org_name || "--"}</TableCell>
-                      <TableCell className="text-primary font-medium">${Number(d.amount).toLocaleString()}</TableCell>
+                      <TableCell className="font-medium">{d.org_name || "-"}</TableCell>
+                      <TableCell className="text-primary font-medium">{formatUsd(Number(d.amount))}</TableCell>
                       <TableCell>
-                        <Badge variant="outline">{d.status}</Badge>
+                        <StatusBadge status={d.status} />
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {d.created_at ? format(new Date(d.created_at), "MMM dd, yyyy") : "--"}
+                        {d.created_at ? format(new Date(d.created_at), "MMM dd, yyyy") : "-"}
                       </TableCell>
                     </TableRow>
                   ))}

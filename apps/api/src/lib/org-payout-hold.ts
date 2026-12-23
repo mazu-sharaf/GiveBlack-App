@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { db } from "./db.js";
+import { entitledTierSql } from "./org-subscription-sync.js";
 
 /** Stripe-like platform fee: 2.9% + $0.30 per charge (cents). Fallback when slices not stored. */
 export function platformFeeCents(grossCents: number): number {
@@ -11,16 +12,8 @@ export function netToOrgCentsFromGrossCents(grossCents: number): number {
 }
 
 export async function getOrgHoldDays(orgId: string): Promise<number> {
-  const r = await db.query(
-    `select tier from org_subscriptions
-     where org_id = $1 and canceled_at is null
-     order by updated_at desc nulls last
-     limit 1`,
-    [orgId]
-  );
-  const tier = String((r.rows[0] as { tier?: string } | undefined)?.tier || "free").toLowerCase();
-  if (tier === "free") return 14;
-  return 7;
+  const r = await db.query(`select ${entitledTierSql("$1")} as tier`, [orgId]);
+  return String(r.rows[0]?.tier || "free") === "free" ? 14 : 7;
 }
 
 /**
@@ -98,20 +91,12 @@ export async function markDonationSucceededWithPayout(
            (select c3.organization_id from campaigns c3 where c3.id = d.campaign_id limit 1)
          ) is not null
          and (coalesce(d.net_amount_cents, $2) > 0 or coalesce(d.fund_slice_net_cents, 0) > 0)
-         then now() + make_interval(days => coalesce((
-           select case when lower(coalesce(os.tier, 'free')) = 'free' then 14 else 7 end
-           from org_subscriptions os
-           where os.org_id = coalesce(
-             d.org_id,
-             (select c4.organization_id from campaigns c4 where c4.id = d.campaign_id limit 1)
-           )
-             and os.canceled_at is null
-           order by os.updated_at desc nulls last
-           limit 1
-         ), 14)::int)
+         then now() + make_interval(days => case when ${entitledTierSql(
+           "coalesce(d.org_id, (select c4.organization_id from campaigns c4 where c4.id = d.campaign_id limit 1))"
+         )} = 'free' then 14 else 7 end)
          else d.payout_release_at
        end
-     where d.stripe_payment_intent_id = $1 and d.status != 'succeeded'
+     where d.stripe_payment_intent_id = $1 and d.status not in ('succeeded', 'refunded')
      returning d.id, d.campaign_id, d.amount, d.org_id, d.fund_code_org_id, d.fund_slice_net_cents`,
     [stripePaymentIntentId, net]
   );
@@ -140,13 +125,7 @@ export async function repairSucceededDonationsLegacyHold(client: PoolClient): Pr
      update donations d
      set org_id = r.resolved_org_id,
          payout_transfer_status = 'in_hold',
-         payout_release_at = now() + make_interval(days => coalesce((
-           select case when lower(coalesce(os.tier, 'free')) = 'free' then 14 else 7 end
-           from org_subscriptions os
-           where os.org_id = r.resolved_org_id and os.canceled_at is null
-           order by os.updated_at desc nulls last
-           limit 1
-         ), 14)::int),
+         payout_release_at = now() + make_interval(days => case when ${entitledTierSql("r.resolved_org_id")} = 'free' then 14 else 7 end),
          net_amount_cents = coalesce(
            d.net_amount_cents,
            greatest(
@@ -168,7 +147,7 @@ export async function syncOrganizationRaisedFromSucceededDonations(client: PoolC
      set raised = s.sum_amt
      from (
        select coalesce(d.org_id, c.organization_id) as org_id,
-              sum(d.amount)::numeric as sum_amt
+              sum(d.amount - d.refunded_amount)::numeric as sum_amt
        from donations d
        left join campaigns c on c.id = d.campaign_id
        where d.status = 'succeeded'

@@ -25,9 +25,9 @@ const navGroups = [
       { title: "Users", url: "/users", icon: Users },
       { title: "Organizations", url: "/organizations", icon: Building2 },
       { title: "Campaigns", url: "/campaigns", icon: Megaphone },
-      { title: "Community", url: "/community-campaigns", icon: Handshake },
-      { title: "Charity Requests", url: "/charity-requests", icon: FileText },
-      { title: "Org invitations", url: "/org-invitations", icon: UserPlus },
+      { title: "Community campaigns", url: "/community-campaigns", icon: Handshake },
+      { title: "Charity requests", url: "/charity-requests", icon: FileText },
+      { title: "Organization invites", url: "/org-invitations", icon: UserPlus },
       { title: "Volunteers", url: "/volunteers", icon: Users },
     ],
   },
@@ -37,7 +37,7 @@ const navGroups = [
       { title: "Donations", url: "/donations", icon: Heart },
       { title: "Subscriptions", url: "/subscriptions", icon: Zap },
       { title: "Transactions", url: "/transactions", icon: CreditCard },
-      { title: "Fund release", url: "/fund-release", icon: Landmark },
+      { title: "Payouts", url: "/fund-release", icon: Landmark },
       { title: "Ledger", url: "/ledger", icon: BookOpen },
       { title: "GiveBlack financials", url: "/giveblack-financials", icon: PieChart },
     ],
@@ -48,7 +48,7 @@ const navGroups = [
       { title: "Categories", url: "/categories", icon: Grid3X3 },
       { title: "Education partners", url: "/education-partners", icon: GraduationCap },
       { title: "Staff", url: "/staff", icon: Shield },
-      { title: "Admin Emails", url: "/admin-emails", icon: Mail },
+      { title: "Admin emails", url: "/admin-emails", icon: Mail },
       { title: "Notify users", url: "/broadcast", icon: Bell },
       { title: "Settings", url: "/settings", icon: Settings },
     ],
@@ -138,8 +138,8 @@ export function AdminSidebar({ open, onClose }: { open: boolean; onClose: () => 
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-[#e6ecf0]">{name}</p>
-            <Badge variant="outline" className={cn("mt-0.5 border px-1.5 py-0 text-[9px]", roleColors[role])}>
-              {role}
+            <Badge variant="outline" className={cn("mt-0.5 border px-1.5 py-0 text-[11px] capitalize", roleColors[role])}>
+              {role.replace("_", " ")}
             </Badge>
           </div>
         </div>
@@ -158,7 +158,7 @@ export function AdminSidebar({ open, onClose }: { open: boolean; onClose: () => 
           className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-[#a7acb1] transition-colors hover:bg-white/[0.05] hover:text-red-400"
         >
           <LogOut className="h-4 w-4" />
-          <span>Sign Out</span>
+          <span>Sign out</span>
         </button>
       </div>
     </aside>

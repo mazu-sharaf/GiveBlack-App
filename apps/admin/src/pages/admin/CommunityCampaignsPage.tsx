@@ -123,16 +123,16 @@ export default function CommunityCampaignsPage() {
                           <p className="text-xs text-muted-foreground">{c.category_name || ""}</p>
                         </div>
                       </TableCell>
-                      <TableCell className="text-muted-foreground text-sm whitespace-nowrap">{c.creator_name || "--"}</TableCell>
+                      <TableCell className="text-muted-foreground text-sm whitespace-nowrap">{c.creator_name || "-"}</TableCell>
                       <TableCell className="text-right text-muted-foreground">${Number(c.goal || c.goal_amount || 0).toLocaleString()}</TableCell>
                       <TableCell className="text-right font-medium text-primary">${Number(c.raised || c.raised_amount || 0).toLocaleString()}</TableCell>
                       <TableCell><Badge variant="outline" className={statusColors[c.status] || ""}>{c.status}</Badge></TableCell>
                       <TableCell><Badge variant="outline" className={verifyColors[c.verification_status] || ""}>{c.verification_status}</Badge></TableCell>
                       <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {c.created_at ? format(new Date(c.created_at), "MMM d, yyyy") : "--"}
+                        {c.created_at ? format(new Date(c.created_at), "MMM d, yyyy") : "-"}
                       </TableCell>
                       <TableCell>
-                        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={(e) => { e.stopPropagation(); navigate(`/community-campaigns/${c.id}`); }}>
+                        <Button variant="ghost" size="icon" aria-label={`Open ${c.title}`} className="h-8 w-8" onClick={(e) => { e.stopPropagation(); navigate(`/community-campaigns/${c.id}`); }}>
                           <ExternalLink className="h-4 w-4" />
                         </Button>
                       </TableCell>

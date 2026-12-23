@@ -25,11 +25,10 @@ import { Image } from "expo-image";
 
 const QUICK_AMOUNTS = [5, 10, 25, 50, 100];
 
-function formatCurrency(cents: number): string {
-  const dollars = cents / 100;
+/** Campaign goals and totals come from the API in dollars, not cents. */
+function formatCurrency(dollars: number): string {
   if (dollars >= 1_000_000) return `$${(dollars / 1_000_000).toFixed(1)}M`;
-  if (dollars >= 1_000) return `$${(dollars / 1_000).toFixed(1)}K`;
-  return `$${dollars.toFixed(0)}`;
+  return `$${Math.round(dollars).toLocaleString("en-US")}`;
 }
 
 function ProgressBar({ raised, goal, color }: { raised: number; goal: number; color: string }) {
@@ -171,7 +170,9 @@ export default function GiveScreen() {
         </Animated.View>
 
         <Animated.View entering={FadeInDown.delay(100).duration(400)} style={styles.quickSection}>
-          <Text style={[styles.sectionTitle, { color: c.text }]}>Quick Amounts</Text>
+          <Text style={[styles.sectionTitle, { color: c.text }]} numberOfLines={1}>
+            {activeCampaigns[0] ? `Quick gift to ${activeCampaigns[0].title}` : "Quick amounts"}
+          </Text>
           <View style={styles.quickRow}>
             {QUICK_AMOUNTS.map((amt) => {
               const featuredCampaignId = activeCampaigns[0]?.id;
@@ -217,7 +218,7 @@ export default function GiveScreen() {
         </Animated.View>
 
         <View style={styles.campaignsSection}>
-          <Text style={[styles.sectionTitle, { color: c.text }]}>Featured Campaigns</Text>
+          <Text style={[styles.sectionTitle, { color: c.text }]}>Campaigns</Text>
 
           {activeCampaigns.length === 0 ? (
             <View style={styles.emptyState}>

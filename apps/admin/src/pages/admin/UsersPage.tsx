@@ -46,6 +46,9 @@ interface Donation {
 }
 
 const PAGE_SIZE = 50;
+const ROLE_NAMES: Record<string, string> = { donor: "Donor", charity_owner: "Organization owner", staff: "Staff", manager: "Manager", admin: "Admin", super_admin: "Super admin" };
+/** Admin accounts are managed on the Staff page. */
+const EDITABLE_ROLES = new Set(["donor", "charity_owner", "staff", "manager"]);
 
 export default function UsersPage() {
   const navigate = useNavigate();
@@ -283,8 +286,8 @@ export default function UsersPage() {
                 <SelectItem value="manager">Manager</SelectItem>
                 <SelectItem value="staff">Staff</SelectItem>
                 <SelectItem value="donor">Donor</SelectItem>
-                <SelectItem value="charity">Charity</SelectItem>
-                <SelectItem value="user">User</SelectItem>
+                <SelectItem value="charity_owner">Organization owner</SelectItem>
+                <SelectItem value="super_admin">Super admin</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -326,30 +329,29 @@ export default function UsersPage() {
                       </TableCell>
                       <TableCell>
                         <div className="min-w-0">
-                          <p className="font-medium truncate">{user.full_name || "--"}</p>
+                          <p className="font-medium truncate">{user.full_name || "-"}</p>
                           <p className="text-xs text-muted-foreground truncate">{user.email}</p>
                         </div>
                       </TableCell>
                       <TableCell>
-                        {canEditRoles ? (
+                        {canEditRoles && EDITABLE_ROLES.has(user.role) ? (
                           <Select value={user.role} onValueChange={(v) => handleRoleChange(user.id, v)}>
-                            <SelectTrigger className="w-[110px] h-8 text-xs">
+                            <SelectTrigger className="h-8 w-[160px] text-xs" aria-label={`Role for ${user.full_name || user.email}`}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="user">User</SelectItem>
                               <SelectItem value="donor">Donor</SelectItem>
-                              <SelectItem value="charity">Charity</SelectItem>
+                              <SelectItem value="charity_owner">Organization owner</SelectItem>
                               <SelectItem value="staff">Staff</SelectItem>
                               <SelectItem value="manager">Manager</SelectItem>
                             </SelectContent>
                           </Select>
                         ) : (
-                          <Badge variant="outline" className={ROLE_COLORS[user.role] || ""}>{user.role}</Badge>
+                          <Badge variant="outline" className={ROLE_COLORS[user.role] || ""}>{ROLE_NAMES[user.role] || user.role}</Badge>
                         )}
                       </TableCell>
                       <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {user.created_at ? format(new Date(user.created_at), "MMM d, yyyy") : "--"}
+                        {user.created_at ? format(new Date(user.created_at), "MMM d, yyyy") : "-"}
                       </TableCell>
                       <TableCell>
                         {user.disabled_at ? (
@@ -457,11 +459,11 @@ export default function UsersPage() {
           {detailUser && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 text-sm">
-                <div><span className="text-muted-foreground">Name:</span> <span className="font-medium">{detailUser.full_name || "--"}</span></div>
+                <div><span className="text-muted-foreground">Name:</span> <span className="font-medium">{detailUser.full_name || "-"}</span></div>
                 <div><span className="text-muted-foreground">Email:</span> <span className="font-medium">{detailUser.email}</span></div>
-                <div><span className="text-muted-foreground">Role:</span> <Badge variant="outline" className={ROLE_COLORS[detailUser.role] || ""}>{detailUser.role}</Badge></div>
+                <div><span className="text-muted-foreground">Role:</span> <Badge variant="outline" className={ROLE_COLORS[detailUser.role] || ""}>{ROLE_NAMES[detailUser.role] || detailUser.role}</Badge></div>
                 <div><span className="text-muted-foreground">Status:</span> {detailUser.disabled_at ? "Disabled" : "Active"}</div>
-                <div><span className="text-muted-foreground">Joined:</span> {detailUser.created_at ? format(new Date(detailUser.created_at), "MMM d, yyyy") : "--"}</div>
+                <div><span className="text-muted-foreground">Joined:</span> {detailUser.created_at ? format(new Date(detailUser.created_at), "MMM d, yyyy") : "-"}</div>
               </div>
 
               <div className="space-y-2">
@@ -516,7 +518,7 @@ export default function UsersPage() {
                       <div key={d.id} className="flex items-center justify-between text-sm bg-muted/50 rounded px-3 py-1.5">
                         <div>
                           <span className="font-medium text-primary">${Number(d.amount).toLocaleString()}</span>
-                          <span className="text-muted-foreground ml-2">{d.org_name || "--"}</span>
+                          <span className="text-muted-foreground ml-2">{d.org_name || "-"}</span>
                         </div>
                         <span className="text-xs text-muted-foreground">{d.created_at ? format(new Date(d.created_at), "MMM d, yyyy") : ""}</span>
                       </div>

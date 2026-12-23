@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "../lib/db.js";
 import { resolveOrgForCharityUser } from "../lib/charity-org.js";
 import { TIER_LIMITS } from "../lib/tier-limits.js";
+import { entitledTierSql } from "../lib/org-subscription-sync.js";
 import { notifyAdminsNewCampaign } from "../services/admin-notify.js";
 import { scheduleR2Delete, scheduleR2DeleteMany } from "../lib/storage-r2.js";
 import { publicCampaignShareUrl } from "../lib/campaign-share-url.js";
@@ -10,17 +11,8 @@ import { publicCampaignShareUrl } from "../lib/campaign-share-url.js";
 const MAX_TEXT = 20000;
 
 async function resolveOrgTierLimits(orgId: string): Promise<{ tier: string; limits: (typeof TIER_LIMITS)["free"] }> {
-  const subRes = await db.query(
-    `select tier from org_subscriptions where org_id = $1
-     order by
-       (stripe_subscription_id is not null) desc,
-       case when status in ('active', 'trialing') then 1 else 0 end desc,
-       updated_at desc nulls last,
-       created_at desc
-     limit 1`,
-    [orgId]
-  );
-  const tier = String((subRes.rows[0] as { tier?: string } | undefined)?.tier || "free").toLowerCase();
+  const res = await db.query(`select ${entitledTierSql("$1")} as tier`, [orgId]);
+  const tier = String(res.rows[0]?.tier || "free");
   const limits = TIER_LIMITS[tier] || TIER_LIMITS.free;
   return { tier, limits };
 }
@@ -68,17 +60,10 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
           `select c.id, c.title, c.description, c.story, c.about, c.status, c.goal,
                  coalesce(c.raised, 0)::numeric as baseline_raised,
                  coalesce(c.donor_count, 0)::int as baseline_donor_count,
-                 (coalesce(c.raised, 0) + coalesce(cd.raised, 0)) as raised,
-                 (coalesce(c.donor_count, 0) + coalesce(cd.donor_count, 0))::int as donor_count,
+                 coalesce(c.raised, 0)::numeric as raised,
+                 coalesce(c.donor_count, 0)::int as donor_count,
                   c.main_image_url as image_url, c.location, c.created_at
            from campaigns c
-           left join lateral (
-             select coalesce(sum(d.amount), 0)::numeric as raised,
-                    count(*)::int as donor_count
-             from donations d
-             where d.campaign_id = c.id
-               and lower(trim(coalesce(d.status::text, ''))) = 'succeeded'
-           ) cd on true
            where c.organization_id = $1
            order by c.created_at desc`,
           [org.id]
@@ -609,7 +594,8 @@ export const orgCampaignRoutes: FastifyPluginAsync = async (app) => {
               case when coalesce(d.is_anonymous, false) then null
                    else coalesce(nullif(trim(d.donor_email), ''), lower(trim(u.email)))
               end as donor_email,
-              d.message, d.is_anonymous, d.created_at,
+              d.message, d.is_anonymous, d.created_at, d.paid_at, d.refunded_amount,
+              d.payout_transfer_status as payout_status, d.payout_release_at,
               coalesce(nullif(trim(d.stripe_payment_intent_id), ''), d.id::text) as reference,
               c.title as campaign_title
        from donations d

@@ -2,7 +2,8 @@ import type { FastifyPluginAsync } from "fastify";
 import { db } from "../lib/db.js";
 import { env } from "../config/env.js";
 import { getStripe } from "../services/stripe.js";
-import { transferInHoldDonationsForOrg } from "../lib/org-connect-release.js";
+import { releaseHeldFundsForOrg } from "../lib/org-connect-release.js";
+import { entitledTierSql } from "../lib/org-subscription-sync.js";
 
 export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
   const adminOnly = [app.authenticate, app.requireRole("admin", "super_admin")];
@@ -15,7 +16,7 @@ export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
       const result = await db.query(
         `select o.id as org_id,
            coalesce((
-             select sum(d.amount::numeric)
+             select sum(d.amount - d.refunded_amount)
              from donations d
              left join campaigns c on c.id = d.campaign_id
              where d.status = 'succeeded'
@@ -28,6 +29,9 @@ export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
              where d.status = 'succeeded'
                and d.payout_transfer_status = 'in_hold'
                and coalesce(d.org_id, c.organization_id) = o.id
+           ), 0)::bigint + coalesce((
+             select sum(coalesce(d.fund_slice_net_cents, 0)) from donations d
+             where d.status = 'succeeded' and d.fund_slice_transfer_status = 'in_hold' and d.fund_code_org_id = o.id
            ), 0)::bigint as on_hold_cents
          from organizations o`
       );
@@ -51,37 +55,29 @@ export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
     { preHandler: adminOnly },
     async (_request, reply) => {
       const result = await db.query(
-        `select
-           o.id as org_id,
-           o.name as org_name,
-           o.stripe_account_id,
-           o.payouts_enabled,
-           coalesce((
-             select os.tier from org_subscriptions os
-             where os.org_id = o.id and os.canceled_at is null
-             order by os.updated_at desc nulls last
-             limit 1
-           ), 'free') as plan_tier,
-           coalesce(sum(case
-             when d.id is not null
-              and (d.payout_release_at is null or now() < d.payout_release_at)
-             then coalesce(d.net_amount_cents, 0) else 0 end), 0)::bigint as pending_cents,
-           coalesce(sum(case
-             when d.id is not null
-              and d.payout_release_at is not null
-              and now() >= d.payout_release_at
-             then coalesce(d.net_amount_cents, 0) else 0 end), 0)::bigint as eligible_cents
-         from organizations o
-         left join donations d
-           on d.status = 'succeeded'
-          and d.payout_transfer_status = 'in_hold'
-          and coalesce(d.net_amount_cents, 0) > 0
-          and coalesce(
-            d.org_id,
-            (select c.organization_id from campaigns c where c.id = d.campaign_id limit 1)
-          ) = o.id
+        `with held as (
+           select coalesce(d.org_id, c.organization_id) as org_id, d.net_amount_cents as cents, d.payout_release_at
+           from donations d left join campaigns c on c.id = d.campaign_id
+           where d.status = 'succeeded' and d.payout_transfer_status = 'in_hold'
+           union all
+           select d.fund_code_org_id, d.fund_slice_net_cents, d.payout_release_at
+           from donations d
+           where d.status = 'succeeded' and d.fund_slice_transfer_status = 'in_hold'
+         )
+         select o.id as org_id, o.name as org_name, o.stripe_account_id, o.payouts_enabled,
+                ${entitledTierSql("o.id")} as plan_tier,
+                coalesce(sum(h.cents) filter (where h.payout_release_at is null or now() < h.payout_release_at), 0)::bigint as pending_cents,
+                coalesce(sum(h.cents) filter (where now() >= h.payout_release_at), 0)::bigint as eligible_cents,
+                min(h.payout_release_at) filter (where now() < h.payout_release_at) as next_release_at
+         from organizations o left join held h on h.org_id = o.id
          group by o.id, o.name, o.stripe_account_id, o.payouts_enabled
-         order by o.name asc`
+         order by coalesce(sum(h.cents), 0) desc, o.name asc`
+      );
+      const recent = await db.query(
+        `select b.id, b.org_id, o.name as org_name, b.amount_cents, b.donation_count, b.status, b.error,
+                b.stripe_transfer_id, b.created_at, b.paid_at
+         from payout_batches b left join organizations o on o.id = b.org_id
+         order by b.created_at desc limit 50`
       );
 
       const rows = result.rows as Array<{
@@ -92,9 +88,11 @@ export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
         plan_tier: string;
         pending_cents: string | bigint;
         eligible_cents: string | bigint;
+        next_release_at: string | null;
       }>;
 
       return {
+        payouts: recent.rows.map((b) => ({ ...b, amount_cents: Number(b.amount_cents) })),
         organizations: rows.map((r) => {
           const pending = Number(r.pending_cents);
           const eligible = Number(r.eligible_cents);
@@ -107,6 +105,7 @@ export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
             pending_cents: pending,
             eligible_cents: eligible,
             total_hold_cents: pending + eligible,
+            next_release_at: r.next_release_at,
           };
         }),
       };
@@ -123,15 +122,9 @@ export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
       const { orgId } = request.params as { orgId: string };
       const stripe = getStripe();
 
-      const client = await db.connect();
       try {
-        await client.query("BEGIN");
-        const result = await transferInHoldDonationsForOrg(client, stripe, orgId, "all_in_hold");
-        if (!result.ok) {
-          await client.query("ROLLBACK");
-          return reply.code(result.statusCode).send({ error: result.error });
-        }
-        await client.query("COMMIT");
+        const result = await releaseHeldFundsForOrg(stripe, orgId, "all_in_hold");
+        if (!result.ok) return reply.code(result.statusCode).send({ error: result.error });
         return {
           success: true,
           transfer_id: result.transfer_id,
@@ -139,12 +132,8 @@ export const adminFundReleaseRoutes: FastifyPluginAsync = async (app) => {
           donation_count: result.donation_count,
         };
       } catch (e: unknown) {
-        await client.query("ROLLBACK");
-        const msg = e instanceof Error ? e.message : "Release failed";
         request.log.error({ err: e }, "admin fund release");
-        return reply.code(500).send({ error: msg });
-      } finally {
-        client.release();
+        return reply.code(500).send({ error: e instanceof Error ? e.message : "Release failed" });
       }
     }
   );

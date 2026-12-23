@@ -7,7 +7,7 @@ import {
   Text,
   useWindowDimensions,
 } from "react-native";
-import { Tabs, router } from "expo-router";
+import { Tabs, router, useSegments } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme, useThemeColors } from "@/context/ThemeContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -187,12 +187,15 @@ function OrgTabBar({ state, navigation }: any) {
 
 export default function OrgTabsLayout() {
   const c = useThemeColors();
+  const segments = useSegments() as string[];
+  const screen = segments[segments.length - 1];
+  const title = screen === "subscriptions" ? "Billing" : TABS.find((t) => t.name === screen)?.title ?? "Dashboard";
 
   return (
     <View style={{ flex: 1, backgroundColor: c.background }}>
       <AppHeader
         variant="org"
-        title="Dashboard"
+        title={title}
         showSearch={false}
         showNotifications
       />

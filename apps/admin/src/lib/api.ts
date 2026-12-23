@@ -274,7 +274,50 @@ export async function fetchLedger(params?: { page?: number; limit?: number; acco
   if (params?.page) q.set("page", String(params.page));
   if (params?.limit) q.set("limit", String(params.limit));
   if (params?.account_type) q.set("account_type", params.account_type);
-  return request<{ entries: Record<string, unknown>[]; total: number }>(`/api/admin/ledger?${q}`);
+  return request<{ entries: Record<string, unknown>[]; total: number; summary?: Record<string, number> }>(`/api/admin/ledger?${q}`);
+}
+
+export interface PaymentRecord {
+  id: string;
+  type: "donation" | "subscription" | "payout" | "topup";
+  amount: number;
+  refunded: number;
+  status: string;
+  created_at: string;
+  reference: string | null;
+  org_id: string | null;
+  org_name: string | null;
+  party: string | null;
+  detail: string | null;
+}
+
+export async function fetchPaymentRecords(params: { type?: string; status?: string; search?: string; page?: number; limit?: number }) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, String(v));
+  return request<{
+    records: PaymentRecord[];
+    total: number;
+    totalPages: number;
+    totals: { money_in: number; paid_out: number; refunded: number };
+  }>(`/api/admin/payment-records?${q}`);
+}
+
+export interface AdminOverview {
+  totals: { all_time: number; all_time_count: number; last_30: number; last_30_count: number; prev_30: number; donors: number; platform_fees: number };
+  daily: { date: string; amount: number; count: number }[];
+  attention: Record<
+    | "charity_requests" | "volunteers" | "community_campaigns" | "disputes" | "unconfirmed_payouts"
+    | "failed_payouts" | "failed_plan_payments" | "orgs_without_bank",
+    number
+  >;
+  plans: { tier: string; count: number }[];
+  recent: { id: string; amount: number; refunded_amount: number; status: string; created_at: string; org_name: string | null; donor_name: string }[];
+  top_orgs: { id: string; name: string; amount: number; count: number }[];
+  top_donors: { name: string; email: string; amount: number; count: number }[];
+}
+
+export async function fetchAdminOverview() {
+  return request<AdminOverview>("/api/admin/overview");
 }
 
 export async function fetchSubscriptions() {
@@ -396,10 +439,24 @@ export interface FundReleaseOrgRow {
   pending_cents: number;
   eligible_cents: number;
   total_hold_cents: number;
+  next_release_at?: string | null;
+}
+
+export interface PayoutRow {
+  id: string;
+  org_id: string;
+  org_name: string | null;
+  amount_cents: number;
+  donation_count: number;
+  status: "pending" | "paid" | "failed";
+  error: string | null;
+  stripe_transfer_id: string | null;
+  created_at: string;
+  paid_at: string | null;
 }
 
 export async function fetchFundReleaseSummary() {
-  return request<{ organizations: FundReleaseOrgRow[] }>("/api/admin/fund-release/summary");
+  return request<{ organizations: FundReleaseOrgRow[]; payouts?: PayoutRow[] }>("/api/admin/fund-release/summary");
 }
 
 export async function releaseOrgFunds(orgId: string) {
@@ -534,6 +591,7 @@ export interface EnrichedDonation {
   org_name: string | null;
   platform_fee: number;
   net_to_org: number;
+  refunded_amount?: number | string | null;
   is_anonymous?: boolean;
 }
 

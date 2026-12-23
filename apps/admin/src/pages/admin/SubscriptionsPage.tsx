@@ -1,16 +1,12 @@
 import { useEffect, useState } from "react";
-import {
-  adminAddSubscription,
-  adminRemoveSubscription,
-  fetchSubscriptions
-} from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { adminAddSubscription, adminRemoveSubscription, fetchSubscriptions } from "@/lib/api";
+import { ConfirmAction, PageHeader, StatCard, StatusBadge, formatUsd } from "@/components/admin-ui";
+import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { Zap, CreditCard, DollarSign, TrendingUp, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { format } from "date-fns";
 
 interface Subscription {
@@ -20,242 +16,138 @@ interface Subscription {
   status: string;
   stripe_subscription_id?: string;
   stripe_customer_id?: string;
-  current_period_start?: string;
   current_period_end?: string;
   cancel_at_period_end?: boolean;
-  created_at?: string;
-  org?: { name?: string; contact_email?: string };
   org_name?: string;
   org_contact_email?: string;
-  amount?: number;
+}
+type Paid = "growth" | "institutional";
+type Pending = { sub: Subscription; tier: Paid | null };
+
+const PRICE: Record<string, number> = { growth: 99, institutional: 249 };
+const NAME: Record<string, string> = { free: "Free", growth: "Growth", institutional: "Institutional" };
+const isLive = (s: Subscription) => (s.status === "active" || s.status === "trialing") && s.tier !== "free";
+const failed = (s: Subscription) => s.status === "past_due" || s.status === "unpaid";
+
+function renewal(s: Subscription) {
+  const date = s.current_period_end ? format(new Date(s.current_period_end), "MMM d, yyyy") : null;
+  if (failed(s)) return "Waiting for a new card";
+  if (!isLive(s)) return "-";
+  if (!s.stripe_subscription_id) return "No billing";
+  if (!date) return "-";
+  if (s.cancel_at_period_end) return `Ends ${date}`;
+  return s.status === "trialing" ? `First charge ${date}` : `Renews ${date}`;
 }
 
-const TIER_PRICES: Record<string, number> = {
-  growth: 99,
-  institutional: 249,
-};
-
-const statusColors: Record<string, string> = {
-  active: "bg-primary/20 text-primary border-primary/30",
-  trialing: "bg-blue-500/20 text-blue-400 border-blue-500/30",
-  past_due: "bg-amber-500/20 text-amber-400 border-amber-500/30",
-  canceled: "bg-red-500/20 text-red-400 border-red-500/30",
-  incomplete: "bg-gray-500/20 text-gray-400 border-gray-500/30",
-};
-
-const tierColors: Record<string, string> = {
-  growth: "bg-blue-500/20 text-blue-400 border-blue-500/30",
-  institutional: "bg-purple-500/20 text-purple-400 border-purple-500/30",
-  free: "bg-gray-500/20 text-gray-400 border-gray-500/30",
-};
-
 export default function SubscriptionsPage() {
-  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [subs, setSubs] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState(true);
-  const [pendingActionId, setPendingActionId] = useState<string | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = async () => {
-    setLoading(true);
     try {
       const res = await fetchSubscriptions();
-      setSubscriptions(res.subscriptions || []);
+      const rank = (s: Subscription) => (failed(s) ? 0 : isLive(s) ? 1 : 2);
+      setSubs(((res.subscriptions || []) as unknown as Subscription[]).sort((a, b) => rank(a) - rank(b) || (a.org_name || "").localeCompare(b.org_name || "")));
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to load subscriptions");
+      toast.error(err instanceof Error ? err.message : "Could not load subscriptions");
     } finally {
       setLoading(false);
     }
   };
+  useEffect(() => { void load(); }, []);
 
-  useEffect(() => { load(); }, []);
+  const paying = subs.filter((s) => s.status === "active" && isLive(s) && s.stripe_subscription_id);
+  const free = subs.filter((s) => isLive(s) && !s.stripe_subscription_id);
+  const mrr = paying.reduce((sum, s) => sum + (PRICE[s.tier] || 0), 0);
 
-  const activeCount = subscriptions.filter((s) => s.status === "active").length;
-  const trialingCount = subscriptions.filter((s) => s.status === "trialing").length;
-  const pastDueCount = subscriptions.filter((s) => s.status === "past_due").length;
-
-  const mrr = subscriptions
-    .filter((s) => s.status === "active" || s.status === "trialing")
-    .reduce((total, s) => total + (s.amount || TIER_PRICES[s.tier] || 0), 0);
-
-  const arr = mrr * 12;
-
-  const openStripePortal = (subId?: string) => {
-    if (!subId) return;
-    window.open(`https://dashboard.stripe.com/subscriptions/${subId}`, "_blank");
-  };
-
-  const openStripeCustomer = (custId?: string) => {
-    if (!custId) return;
-    window.open(`https://dashboard.stripe.com/customers/${custId}`, "_blank");
-  };
-
-  const summaryCards = [
-    { title: "Monthly Recurring Revenue", value: `$${mrr.toLocaleString()}`, icon: DollarSign, color: "text-primary", bg: "bg-primary/10" },
-    { title: "Annual Run Rate", value: `$${arr.toLocaleString()}`, icon: TrendingUp, color: "text-blue-500", bg: "bg-blue-500/10" },
-    { title: "Active Subscriptions", value: activeCount, icon: Zap, color: "text-purple-500", bg: "bg-purple-500/10" },
-    { title: "Past Due", value: pastDueCount, icon: CreditCard, color: pastDueCount > 0 ? "text-amber-500" : "text-muted-foreground", bg: pastDueCount > 0 ? "bg-amber-500/10" : "bg-muted/50" },
-  ];
-
-  const runAction = async (subscriptionId: string, action: () => Promise<unknown>, successMessage: string) => {
-    setPendingActionId(subscriptionId);
+  const confirm = async () => {
+    if (!pending) return;
+    setBusy(true);
     try {
-      await action();
-      toast.success(successMessage);
+      if (pending.tier) await adminAddSubscription(pending.sub.id, pending.tier);
+      else await adminRemoveSubscription(pending.sub.id);
+      toast.success(pending.tier ? `${NAME[pending.tier]} plan given` : "Plan removed");
+      setPending(null);
       await load();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Action failed");
+      toast.error(err instanceof Error ? err.message : "That did not work. Please try again.");
     } finally {
-      setPendingActionId(null);
+      setBusy(false);
     }
   };
 
-  const addSubscription = async (s: Subscription, targetTier: "growth" | "institutional") => {
-    if (pendingActionId === s.id) return;
-    if (s.status === "active" && s.tier === targetTier) {
-      toast.error("This subscription is already active.");
-      return;
-    }
-    if (!window.confirm(`Add ${targetTier} subscription for ${s.org?.name || s.org_name || "this organization"} now?`)) return;
-    await runAction(
-      s.id,
-      () => adminAddSubscription(s.id, targetTier),
-      `Subscription added: ${targetTier}`
-    );
-  };
-
-  const removeSubscription = async (s: Subscription) => {
-    if (pendingActionId === s.id) return;
-    if (s.status !== "active") {
-      toast.error("This subscription is already removed.");
-      return;
-    }
-    if (!window.confirm(`Remove subscription for ${s.org?.name || s.org_name || "this organization"} now?`)) return;
-    await runAction(s.id, () => adminRemoveSubscription(s.id), "Subscription removed");
-  };
+  const org = pending?.sub.org_name || "this organization";
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold flex items-center gap-2"><Zap className="h-6 w-6" /> Subscriptions</h2>
-        <p className="text-sm text-muted-foreground mt-1">
-          {subscriptions.length} total -- {activeCount} active{trialingCount > 0 ? `, ${trialingCount} trialing` : ""}
-        </p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader title="Subscriptions" subtitle="Organization plans and what they pay." />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {summaryCards.map((c) => (
-          <Card key={c.title}>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-medium text-muted-foreground">{c.title}</CardTitle>
-              <div className={`h-8 w-8 rounded-lg ${c.bg} flex items-center justify-center`}>
-                <c.icon className={`h-4 w-4 ${c.color}`} />
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="text-xl font-bold">{c.value}</div>
-            </CardContent>
-          </Card>
-        ))}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard label="Monthly plan income" value={formatUsd(mrr)} hint="Paying plans only" />
+        <StatCard label="Paying" value={paying.length} />
+        <StatCard label="On free trial" value={subs.filter((s) => s.status === "trialing" && isLive(s)).length} hint={free.length ? `Plus ${free.length} free of charge` : undefined} />
+        <StatCard label="Payment failed" value={subs.filter(failed).length} warn={subs.some(failed)} />
       </div>
 
       <Card>
         <CardContent className="p-0">
           {loading ? (
-            <div className="p-6 space-y-3">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
+            <div className="space-y-3 p-6">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
           ) : (
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Organization</TableHead>
-                    <TableHead>Tier</TableHead>
+                    <TableHead className="min-w-[180px]">Organization</TableHead>
+                    <TableHead>Plan</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead className="text-right">MRR</TableHead>
-                    <TableHead>Period</TableHead>
-                    <TableHead>Stripe</TableHead>
-                    <TableHead>Created</TableHead>
-                    <TableHead>Actions</TableHead>
+                    <TableHead className="text-right">Monthly</TableHead>
+                    <TableHead>Next step</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {subscriptions.map((s) => (
+                  {subs.map((s) => (
                     <TableRow key={s.id}>
                       <TableCell>
-                        <div>
-                          <p className="font-medium">{s.org?.name || s.org_name || s.org_id}</p>
-                          <p className="text-xs text-muted-foreground">{s.org?.contact_email || s.org_contact_email || ""}</p>
-                        </div>
+                        <p className="font-medium">{s.org_name || s.org_id}</p>
+                        <p className="text-xs text-muted-foreground">{s.org_contact_email}</p>
                       </TableCell>
+                      <TableCell>{NAME[s.tier] || s.tier}</TableCell>
+                      <TableCell><StatusBadge status={s.status} /></TableCell>
+                      <TableCell className="whitespace-nowrap text-right tabular-nums">
+                        {isLive(s) ? (s.stripe_subscription_id ? formatUsd(PRICE[s.tier] || 0) : "Free of charge") : "-"}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{renewal(s)}</TableCell>
                       <TableCell>
-                        <Badge variant="outline" className={tierColors[s.tier] || ""}>{s.tier}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className={statusColors[s.status] || ""}>{s.status}</Badge>
-                      </TableCell>
-                      <TableCell className="text-right font-medium text-primary whitespace-nowrap">
-                        ${s.amount || TIER_PRICES[s.tier] || 0}
-                      </TableCell>
-                      <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {s.current_period_start ? format(new Date(s.current_period_start), "MMM d") : "--"}
-                        {" - "}
-                        {s.current_period_end ? format(new Date(s.current_period_end), "MMM d, yyyy") : "--"}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1">
-                          {s.stripe_subscription_id && (
-                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openStripePortal(s.stripe_subscription_id)}>
-                              <ExternalLink className="h-3.5 w-3.5" />
+                        <div className="flex justify-end gap-2">
+                          {(s.stripe_subscription_id || s.stripe_customer_id) && (
+                            <Button variant="ghost" size="sm" asChild>
+                              <a
+                                href={s.stripe_subscription_id ? `https://dashboard.stripe.com/subscriptions/${s.stripe_subscription_id}` : `https://dashboard.stripe.com/customers/${s.stripe_customer_id}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open ${s.org_name || "organization"} in Stripe`}
+                              >
+                                Stripe <ExternalLink className="ml-1 h-3.5 w-3.5" />
+                              </a>
                             </Button>
                           )}
-                          {s.stripe_customer_id && (
-                            <Button variant="ghost" size="icon" className="h-7 w-7" title="View customer in Stripe" onClick={() => openStripeCustomer(s.stripe_customer_id)}>
-                              <CreditCard className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
-                          {!s.stripe_subscription_id && !s.stripe_customer_id && (
-                            <span className="text-xs text-muted-foreground">--</span>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground text-sm whitespace-nowrap">
-                        {s.created_at ? format(new Date(s.created_at), "MMM d, yyyy") : "--"}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          {s.status === "active" && s.tier !== "free" ? (
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              disabled={pendingActionId === s.id}
-                              onClick={() => removeSubscription(s)}
-                            >
-                              Remove
-                            </Button>
+                          {isLive(s) || failed(s) ? (
+                            <Button variant="outline" size="sm" onClick={() => setPending({ sub: s, tier: null })}>Remove plan</Button>
                           ) : (
-                            <>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={pendingActionId === s.id}
-                                onClick={() => addSubscription(s, "growth")}
-                              >
-                                Add Growth
-                              </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={pendingActionId === s.id}
-                                onClick={() => addSubscription(s, "institutional")}
-                              >
-                                Add Institutional
-                              </Button>
-                            </>
+                            (["growth", "institutional"] as Paid[]).map((t) => (
+                              <Button key={t} variant="outline" size="sm" onClick={() => setPending({ sub: s, tier: t })}>Give {NAME[t]}</Button>
+                            ))
                           )}
                         </div>
                       </TableCell>
                     </TableRow>
                   ))}
-                  {subscriptions.length === 0 && (
-                    <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">No subscriptions found</TableCell></TableRow>
+                  {subs.length === 0 && (
+                    <TableRow><TableCell colSpan={6} className="py-10 text-center text-muted-foreground">No organization has started a plan yet.</TableCell></TableRow>
                   )}
                 </TableBody>
               </Table>
@@ -263,6 +155,24 @@ export default function SubscriptionsPage() {
           )}
         </CardContent>
       </Card>
+
+      <ConfirmAction
+        open={Boolean(pending)}
+        title={pending?.tier ? `Give ${org} the ${NAME[pending.tier]} plan?` : `Remove the plan from ${org}?`}
+        confirmLabel={pending?.tier ? "Give plan" : "Remove plan"}
+        destructive={!pending?.tier}
+        busy={busy}
+        onConfirm={() => void confirm()}
+        onClose={() => setPending(null)}
+      >
+        {pending?.tier ? (
+          <p>They get every {NAME[pending.tier]} feature free of charge. No card is charged, and it stays until you remove it.</p>
+        ) : pending?.sub.stripe_subscription_id ? (
+          <p>This cancels their Stripe billing now and moves them to Free right away. Past payments are not refunded.</p>
+        ) : (
+          <p>They move to Free right away. They were not being charged.</p>
+        )}
+      </ConfirmAction>
     </div>
   );
 }

@@ -29,7 +29,7 @@ export const orgConnectRoutes: FastifyPluginAsync = async (app) => {
     const q = request.query as { state?: string };
     const state = q.state === "refresh" ? "refresh" : "complete";
     const deepLink = appDeepLinkUrl({ state });
-    const webReturn = `${orgPortalUrl()}/settings?stripe=${encodeURIComponent(state)}`;
+    const webReturn = `${orgPortalUrl()}/payouts?stripe=${encodeURIComponent(state)}`;
     const html = `<!doctype html>
 <html>
 <head>
@@ -159,7 +159,7 @@ export const orgConnectRoutes: FastifyPluginAsync = async (app) => {
           type: "express",
           business_type: "company",
           metadata: { org_id: row.id, org_name: row.name },
-        });
+        }, { idempotencyKey: `connect_${row.id}` });
         accountId = account.id;
         await db.query("update organizations set stripe_account_id = $2 where id = $1", [row.id, accountId]);
       }
@@ -205,7 +205,15 @@ export const orgConnectRoutes: FastifyPluginAsync = async (app) => {
       let payoutsEnabled = false;
       try {
         const account = await stripe.accounts.retrieve(acct);
-        payoutsEnabled = Boolean((account as any).payouts_enabled);
+        const owner = String(account.metadata?.org_id || "");
+        const taken = await db.query("select 1 from organizations where stripe_account_id = $1 and id <> $2 limit 1", [
+          acct,
+          resolved.id,
+        ]);
+        if ((owner && owner !== resolved.id) || taken.rowCount) {
+          return reply.code(409).send({ error: "This Stripe account is already linked to another organization." });
+        }
+        payoutsEnabled = Boolean(account.payouts_enabled);
       } catch {
         return reply.code(400).send({ error: "Could not load Stripe account. Ensure this acct_ belongs to your platform Connect." });
       }
@@ -231,43 +239,65 @@ export const orgConnectRoutes: FastifyPluginAsync = async (app) => {
       const resolved = await resolveOrgForCharityUser(user.sub, email);
       if (!resolved) return reply.code(404).send({ error: "No organization linked to your account" });
 
-      // We don't store a transfer "created_at", so compute history by grouping released donations.
-      const result = await db.query(
-        `select
-           d.stripe_transfer_id as transfer_id,
-           count(*)::int as donation_count,
-           coalesce(sum(coalesce(d.net_amount_cents, 0)), 0)::bigint as amount_cents,
-           min(d.paid_at) as first_paid_at,
-           max(d.paid_at) as last_paid_at
-         from donations d
-         left join campaigns c on c.id = d.campaign_id
-         where d.status = 'succeeded'
-           and d.payout_transfer_status = 'released'
-           and d.stripe_transfer_id is not null
-           and coalesce(d.org_id, c.organization_id) = $1
-         group by d.stripe_transfer_id
-         order by max(d.paid_at) desc nulls last
-         limit 50`,
-        [resolved.id]
-      );
-
-      const rows = result.rows as Array<{
-        transfer_id: string;
-        donation_count: number;
-        amount_cents: string | bigint;
-        first_paid_at: string | Date | null;
-        last_paid_at: string | Date | null;
-      }>;
-
+      const [batches, legacy, balance] = await Promise.all([
+        db.query(
+          `select b.stripe_transfer_id as transfer_id, b.donation_count, b.amount_cents, b.status,
+                  coalesce(b.paid_at, b.created_at) as paid_at
+           from payout_batches b
+           where b.org_id = $1 and b.status in ('paid', 'pending')
+           order by b.created_at desc limit 50`,
+          [resolved.id]
+        ),
+        // Payouts made before payout batches were recorded.
+        db.query(
+          `select d.stripe_transfer_id as transfer_id, count(*)::int as donation_count,
+                  coalesce(sum(d.net_amount_cents), 0)::bigint as amount_cents, 'paid' as status, max(d.paid_at) as paid_at
+           from donations d left join campaigns c on c.id = d.campaign_id
+           where d.payout_transfer_status = 'released' and d.stripe_transfer_id is not null
+             and d.payout_batch_id is null and coalesce(d.org_id, c.organization_id) = $1
+           group by d.stripe_transfer_id order by max(d.paid_at) desc nulls last limit 50`,
+          [resolved.id]
+        ),
+        db.query(
+          `with held as (
+             select d.net_amount_cents as cents, d.payout_release_at as at
+             from donations d left join campaigns c on c.id = d.campaign_id
+             where d.status = 'succeeded' and d.payout_transfer_status = 'in_hold'
+               and coalesce(d.org_id, c.organization_id) = $1
+             union all
+             select d.fund_slice_net_cents, d.payout_release_at from donations d
+             where d.status = 'succeeded' and d.fund_slice_transfer_status = 'in_hold' and d.fund_code_org_id = $1
+           )
+           select coalesce(sum(cents) filter (where at is null or at > now()), 0)::bigint as on_hold_cents,
+                  coalesce(sum(cents) filter (where at <= now()), 0)::bigint as ready_cents,
+                  min(at) filter (where at > now()) as next_release_at,
+                  (select coalesce(sum(cents), 0)::bigint from held h2
+                    where h2.at::date = (select min(at)::date from held where at > now())) as next_release_cents
+           from held`,
+          [resolved.id]
+        ),
+      ]);
+      const payouts = [...batches.rows, ...legacy.rows].map((r) => ({
+        transfer_id: r.transfer_id as string | null,
+        donation_count: Number(r.donation_count),
+        amount_cents: Number(r.amount_cents),
+        status: String(r.status),
+        paid_at: r.paid_at as string | null,
+        // Older app versions read these names.
+        first_paid_at: r.paid_at as string | null,
+        last_paid_at: r.paid_at as string | null,
+      }));
+      const b = balance.rows[0] as Record<string, unknown>;
       return {
         org_id: resolved.id,
-        payouts: rows.map((r) => ({
-          transfer_id: r.transfer_id,
-          donation_count: Number(r.donation_count),
-          amount_cents: Number(r.amount_cents),
-          first_paid_at: r.first_paid_at,
-          last_paid_at: r.last_paid_at,
-        })),
+        balance: {
+          on_hold_cents: Number(b.on_hold_cents),
+          ready_cents: Number(b.ready_cents),
+          paid_cents: payouts.filter((p) => p.status === "paid").reduce((sum, p) => sum + p.amount_cents, 0),
+          next_release_at: b.next_release_at ?? null,
+          next_release_cents: Number(b.next_release_cents),
+        },
+        payouts,
       };
     }
   );
